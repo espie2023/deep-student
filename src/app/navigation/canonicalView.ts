@@ -35,6 +35,9 @@ const DEPRECATED_VIEW_MAP: Readonly<Record<string, CurrentView>> = {
 };
 
 const BASE_CANONICAL_VIEWS: CurrentView[] = [
+  'campus-admin',
+  'teacher-qbank',
+  'student-assignments',
   'chat-v2',
   'sandbox-workbench',
   'settings',

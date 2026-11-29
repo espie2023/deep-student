@@ -36,11 +36,14 @@ import {
   Notebook,
   Robot,
   Rows,
+  SignOut,
   SquaresFour,
   Sun,
   Timer,
+  UserCircle,
   WarningDiamond,
 } from '@phosphor-icons/react';
+import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
 import { DeepStudentMark } from '@/components/ui/DeepStudentLogo';
 import { DsButton } from '@/components/ui/DsButton';
 import { WindowControls } from '@/components/WindowControls';
@@ -1232,6 +1235,9 @@ const StatusBarComponent: React.FC = () => {
           </div>
         ) : null}
 
+        {/* 当前登录用户与退出按钮（原生融入菜单栏右侧，与图标垂直居中对齐） */}
+        <StatusBarAccountControls />
+
         {/* 时钟居右端（macOS 菜单栏时钟落位）；点击展开今日日程 flyout */}
         <StatusBarClock
           open={clockMenuOpen}
@@ -1255,6 +1261,35 @@ const StatusBarComponent: React.FC = () => {
       </div>
     </div>
     </>
+  );
+};
+
+const StatusBarAccountControls: React.FC = () => {
+  const principal = useWorkspaceAuthStore((s) => s.principal);
+  const logout = useWorkspaceAuthStore((s) => s.logout);
+  if (!principal) return null;
+  const roleLabel = principal.roles.map((r) => r.name).join('/') || '用户';
+  return (
+    <div className="inline-flex items-center gap-0.5" data-no-drag>
+      <span
+        className="wb-menubar-item inline-flex items-center gap-1 cursor-default select-none"
+        title={`${principal.displayName} (${principal.username}) · ${roleLabel}`}
+      >
+        <UserCircle size={15} weight="duotone" className="wb-menubar-item-icon shrink-0" aria-hidden />
+        <span className="max-w-[110px] truncate text-[12px] leading-none">
+          {principal.displayName}
+        </span>
+      </span>
+      <button
+        type="button"
+        className="wb-menubar-item wb-menubar-item-icon-only"
+        title="退出登录"
+        aria-label="退出登录"
+        onClick={() => void logout()}
+      >
+        <SignOut size={14} weight="bold" className="wb-menubar-item-icon" aria-hidden />
+      </button>
+    </div>
   );
 };
 

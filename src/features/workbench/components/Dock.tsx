@@ -21,6 +21,8 @@ import { DsButton } from '@/components/ui/DsButton';
 import { useEventRegistry } from '@/hooks/useEventRegistry';
 import { cn } from '../../../lib/utils';
 import { appRegistry } from '../core/appRegistry';
+import { getRoleDockIconsForPrincipal, isAppAllowedForPrincipal } from '../core/appScopePolicy';
+import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
 import { useWindowStore } from '../core/windowStore';
 import { getSortedWindows } from '../core/windowListCache';
 import { useMaterialTier } from '../core/materialTier';
@@ -306,7 +308,24 @@ function DockImpl({
     Boolean(immersiveWindowId) ||
     isTypingInComposer ||
     (isCompactViewport && (hasOpenWindow || compactCollapsedPersisted));
-  const pinned = useDockPinned();
+  const rawPinned = useDockPinned();
+  const principal = useWorkspaceAuthStore((s) => s.principal);
+  const [registryVersion, setRegistryVersion] = React.useState(0);
+  React.useEffect(() => appRegistry.subscribe(() => setRegistryVersion((v) => v + 1)), []);
+  const pinned = React.useMemo(() => {
+    void registryVersion;
+    const filtered = rawPinned.filter((id) => isAppAllowedForPrincipal(id, principal));
+    const roleIcons = getRoleDockIconsForPrincipal(principal);
+    const merged = [...filtered];
+    for (const iconId of roleIcons) {
+      if (!merged.includes(iconId) && appRegistry.get(iconId)) {
+        // Place role-specific module icon right after 'chat' (or at front) for immediate discovery
+        const insertAt = merged[0] === 'chat' ? 1 : 0;
+        merged.splice(insertAt, 0, iconId);
+      }
+    }
+    return merged;
+  }, [rawPinned, principal, registryVersion]);
   const tier = useMaterialTier();
   const {
     effectiveEnabled: magEnabled,

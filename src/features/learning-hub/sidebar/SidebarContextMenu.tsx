@@ -10,6 +10,47 @@ import { getErrorMessage } from '@/utils/errorUtils';
 import { LearningHubContextMenu, type ContextMenuTarget } from '../components/LearningHubContextMenu';
 import type { LearningHubSidebarProps, ResourceListItem } from '../types';
 import type { EffectiveFinderPath } from './sidebarConstants';
+import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
+import { ResourceShareDialog } from '@/features/workspace-teaching/ResourceShareDialog';
+import type { ShareableResourceType } from '@/features/workspace-teaching/api';
+
+function mapHubTargetToShareable(target: ContextMenuTarget): {
+  resourceType: ShareableResourceType;
+  resourceId: string;
+  resourceTitle: string;
+  resourceMeta?: Record<string, unknown>;
+} | null {
+  if (target.type === 'folder') {
+    const f = target.folder.folder as unknown as { name?: string; title?: string; folderName?: string; id: string };
+    return {
+      resourceType: 'folder',
+      resourceId: f.id,
+      resourceTitle: f.name ?? f.title ?? f.folderName ?? f.id,
+      resourceMeta: { resourceType: 'folder' },
+    };
+  }
+  if (target.type === 'resource') {
+    const r = target.resource;
+    if (r.type === 'essay') return null;
+    const mapped: ShareableResourceType =
+      r.type === 'exam'
+        ? 'exam'
+        : r.type === 'note'
+          ? 'note'
+          : r.type === 'mindmap'
+            ? 'mindmap'
+            : r.type === 'translation'
+              ? 'translation'
+              : 'file';
+    return {
+      resourceType: mapped,
+      resourceId: r.id,
+      resourceTitle: r.title,
+      resourceMeta: { resourceType: r.type, dstuPath: r.path },
+    };
+  }
+  return null;
+}
 
 export interface SidebarContextMenuProps {
   mode: LearningHubSidebarProps['mode'];
@@ -109,6 +150,27 @@ export function SidebarContextMenu({
   const mountsBySpaceId = useStudySpaceStore((s) => s.mountsBySpaceId);
   const unmountItemFromSpace = useStudySpaceStore((s) => s.unmountItemFromSpace);
   const [mountPickerItem, setMountPickerItem] = useState<MountableItemTarget | null>(null);
+  const principal = useWorkspaceAuthStore((s) => s.principal);
+  const [shareTarget, setShareTarget] = useState<{
+    resourceType: ShareableResourceType;
+    resourceId: string;
+    resourceTitle: string;
+    resourceMeta?: Record<string, unknown>;
+  } | null>(null);
+  const canShareInHub = useMemo(() => {
+    if (!principal) return false;
+    return principal.scopes.some(
+      (s) =>
+        s === 'resource:share:class' ||
+        s === 'resource:share:subject_grade' ||
+        s === 'resource:share:school' ||
+        s === 'resource:share:teacher' ||
+        s === 'qbank:item:share:class' ||
+        s === 'qbank:item:share:subject_grade' ||
+        s === 'qbank:item:share:school' ||
+        s === 'qbank:item:share:teacher',
+    );
+  }, [principal]);
 
   const targetItemId = useMemo(() => {
     if (contextMenuTarget.type === 'resource') return contextMenuTarget.resource.id;
@@ -246,7 +308,26 @@ export function SidebarContextMenu({
         onMountToSpace={effectiveMountHandler}
         onUnmountFromCurrentFolder={effectiveUnmountHandler}
         activeMountId={activeMountInFolder?.id ?? null}
+        onShareResource={
+          canShareInHub && !isTrashView
+            ? (target) => {
+                const mapped = mapHubTargetToShareable(target);
+                if (mapped) setShareTarget(mapped);
+              }
+            : undefined
+        }
       />
+
+      {shareTarget && (
+        <ResourceShareDialog
+          open={Boolean(shareTarget)}
+          onClose={() => setShareTarget(null)}
+          resourceType={shareTarget.resourceType}
+          resourceId={shareTarget.resourceId}
+          resourceTitle={shareTarget.resourceTitle}
+          resourceMeta={shareTarget.resourceMeta}
+        />
+      )}
 
       {mountPickerItem ? (
         <SpaceMountPickerDialog

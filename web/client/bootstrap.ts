@@ -640,7 +640,7 @@ export async function ensureAuthenticated(): Promise<void> {
     parseWebPwaShortcut(window.location?.href ?? window.location?.search) ?? readSessionPendingShortcut();
 
   try {
-    const check = await fetch('/api/health', {
+    const check = await fetch('/api/auth/me', {
       method: 'GET',
       credentials: 'same-origin',
       cache: 'no-store',
@@ -669,7 +669,7 @@ export async function ensureAuthenticated(): Promise<void> {
     overlay.className = 'ds-web-shell-overlay';
 
     const form = document.createElement('form');
-    form.id = 'ds-web-token-form';
+    form.id = 'ds-web-login-form';
     form.className = 'ds-web-shell-card';
 
     const statusRow = document.createElement('div');
@@ -678,7 +678,7 @@ export async function ensureAuthenticated(): Promise<void> {
     dot.className = 'ds-web-shell-dot';
     dot.setAttribute('aria-hidden', 'true');
     const statusLabel = document.createElement('span');
-    statusLabel.textContent = 'Deep Student WebUI';
+    statusLabel.textContent = 'DeepStudent 师生工作台';
     statusRow.append(dot, statusLabel);
 
     const divider = document.createElement('hr');
@@ -686,89 +686,111 @@ export async function ensureAuthenticated(): Promise<void> {
 
     const title = document.createElement('h1');
     title.className = 'ds-web-shell-title';
-    title.textContent = 'Deep Student 网页工作台';
+    title.textContent = '账号登录';
 
     const subtitle = document.createElement('p');
     subtitle.className = 'ds-web-shell-subtitle';
-    subtitle.textContent = '输入电脑端终端或桌面服务显示的访问令牌以连接学习桌面';
+    subtitle.textContent = '请输入校区管理员分配的用户名与密码';
 
-    const label = document.createElement('label');
-    label.htmlFor = 'ds-web-token-input';
-    label.className = 'ds-web-shell-label';
-    label.textContent = '访问令牌';
+    const userLabel = document.createElement('label');
+    userLabel.htmlFor = 'ds-web-username-input';
+    userLabel.className = 'ds-web-shell-label';
+    userLabel.textContent = '用户名';
 
-    const input = document.createElement('input');
-    input.id = 'ds-web-token-input';
-    input.name = 'token';
-    input.type = 'password';
-    input.required = true;
-    input.autocomplete = 'current-password';
-    input.placeholder = '访问令牌';
-    input.className = 'ds-web-shell-input';
+    const userInput = document.createElement('input');
+    userInput.id = 'ds-web-username-input';
+    userInput.name = 'username';
+    userInput.type = 'text';
+    userInput.required = true;
+    userInput.autocomplete = 'username';
+    userInput.placeholder = '请输入用户名';
+    userInput.className = 'ds-web-shell-input';
+    userInput.style.marginBottom = '12px';
+
+    const passLabel = document.createElement('label');
+    passLabel.htmlFor = 'ds-web-password-input';
+    passLabel.className = 'ds-web-shell-label';
+    passLabel.textContent = '密码';
+
+    const passInput = document.createElement('input');
+    passInput.id = 'ds-web-password-input';
+    passInput.name = 'password';
+    passInput.type = 'password';
+    passInput.required = true;
+    passInput.autocomplete = 'current-password';
+    passInput.placeholder = '请输入密码';
+    passInput.className = 'ds-web-shell-input';
 
     const submitBtn = document.createElement('button');
     submitBtn.type = 'submit';
     submitBtn.className = 'ds-web-shell-btn';
     submitBtn.style.marginTop = '14px';
-    submitBtn.textContent = '验证并进入';
+    submitBtn.textContent = '登录';
 
     const errorEl = document.createElement('div');
-    errorEl.id = 'ds-web-token-error';
+    errorEl.id = 'ds-web-login-error';
     errorEl.className = 'ds-web-shell-error';
     errorEl.setAttribute('role', 'alert');
     errorEl.setAttribute('aria-live', 'polite');
 
-    form.append(statusRow, divider, title, subtitle, label, input, submitBtn, errorEl);
+    form.append(statusRow, divider, title, subtitle, userLabel, userInput, passLabel, passInput, submitBtn, errorEl);
     overlay.appendChild(form);
     document.body.appendChild(overlay);
-    input.focus();
+    userInput.focus();
 
     let submitting = false;
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       if (submitting) return;
-      const tokenValue = input.value.trim();
-      if (!tokenValue) {
-        errorEl.textContent = '访问令牌无效，请核对后重试';
-        input.focus();
+      const usernameValue = userInput.value.trim();
+      const passwordValue = passInput.value;
+      if (!usernameValue || !passwordValue) {
+        errorEl.textContent = '请输入用户名和密码';
+        (usernameValue ? passInput : userInput).focus();
         return;
       }
 
       submitting = true;
-      input.disabled = true;
+      userInput.disabled = true;
+      passInput.disabled = true;
       submitBtn.disabled = true;
-      submitBtn.textContent = '正在验证…';
+      submitBtn.textContent = '正在登录…';
       errorEl.textContent = '';
 
-      void fetch('/api/auth/session', {
+      void fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: tokenValue }),
+        body: JSON.stringify({ username: usernameValue, password: passwordValue }),
         credentials: 'same-origin',
       })
-        .then((res) => {
+        .then(async (res) => {
           if (res.ok) {
             writeSessionPendingShortcut(null);
             if (shortcutToPreserve) {
               ensureUrlHasShortcut(shortcutToPreserve);
             }
             overlay.remove();
+            window.dispatchEvent(new CustomEvent('ds-workspace-auth-changed'));
             resolve();
             return;
           }
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
           errorEl.textContent =
-            res.status === 429 ? '尝试次数过多，请稍后再试' : '访问令牌无效，请核对后重试';
+            res.status === 429
+              ? '尝试次数过多，请稍后再试'
+              : data.error || '用户名、密码错误，或账号已停用';
         })
         .catch(() => {
-          errorEl.textContent = '无法连接桌面服务，请确认电脑端服务已开启且手机与电脑在同一 Wi-Fi 后立即重试';
+          errorEl.textContent = '无法连接服务端，请检查服务是否已启动后重试';
         })
         .finally(() => {
           if (overlay.isConnected) {
             submitting = false;
-            input.disabled = false;
+            userInput.disabled = false;
+            passInput.disabled = false;
             submitBtn.disabled = false;
-            submitBtn.textContent = '验证并进入';
-            input.focus();
+            submitBtn.textContent = '登录';
+            passInput.focus();
           }
         });
     });

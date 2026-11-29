@@ -13,6 +13,7 @@ import { useSlot } from '@/ui-kernel/react';
 import type { ShellNavItem, ShellView } from '@/ui-kernel/contracts/shell';
 import { renderNavigationIcon } from '@/ui-plugins/official/shell/renderNavigationIcon';
 import { resolveShellView, shellNavigationItems } from '@/ui-plugins/official/shell/navigation';
+import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
 import type { CurrentView } from '@/types/navigation';
 import { useViewStore } from '@/stores/viewStore';
 import { isNavEntryActive, resolveNavEntryClick } from '@/app/navigation/cardsHub';
@@ -86,9 +87,14 @@ export const MobileSidebarNavigation: React.FC<MobileSidebarNavigationProps> = (
     (workbenchEnabled && focusedWorkbenchTypeId && WORKBENCH_TYPE_ID_TO_VIEW[focusedWorkbenchTypeId])
     || currentView;
   const uiLabEnabled = useIsUILabEnabled();
+  const workspacePrincipal = useWorkspaceAuthStore((s) => s.principal);
   const navEntries = useSlot<ShellNavItem>('nav');
   const viewEntries = useSlot<ShellView>('views');
-  const navItems = useMemo(() => shellNavigationItems(navEntries, { dev: import.meta.env.DEV, uiLabEnabled }, 'mobile'), [navEntries, uiLabEnabled]);
+  const navItems = useMemo(
+    () => shellNavigationItems(navEntries, { dev: import.meta.env.DEV, uiLabEnabled }, 'mobile'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [navEntries, uiLabEnabled, workspacePrincipal],
+  );
   const navigateDirect = useContext(MobileAppNavigationContext);
 
   const currentCanonicalView = resolveShellView(effectiveView, viewEntries);

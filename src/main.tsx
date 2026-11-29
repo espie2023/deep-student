@@ -45,6 +45,7 @@ import { getMaintenanceStatus } from './api/dataGovernance';
 import { useSystemStatusStore } from './stores/systemStatusStore';
 import { UiKernelProvider } from './ui-kernel/react';
 import type { UiKernel } from './ui-kernel/kernel';
+import { RoleWorkbenchGate } from './features/workspace-auth';
 
 // 尽早初始化平台检测类，确保 CSS 规则在渲染前生效
 initPlatformClasses();
@@ -384,8 +385,10 @@ const appTree = (kernel: UiKernel) => (
     <ErrorBoundary name="TopLevel" fallback={(error, componentStack) => <TopLevelFallback error={error} componentStack={componentStack} />}>
       <OverlayCoordinatorProvider>
         <DialogControlProvider>
-          <App />
-          <PracticeRuntimeBridge />
+          <RoleWorkbenchGate>
+            <App />
+            <PracticeRuntimeBridge />
+          </RoleWorkbenchGate>
         </DialogControlProvider>
       </OverlayCoordinatorProvider>
     </ErrorBoundary>

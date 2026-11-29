@@ -31,6 +31,18 @@ import {
 } from './auth.ts';
 import { createWebHostGateway, type WebHostGateway } from './gateway.ts';
 import { acceptWebSocketUpgrade, rejectUpgrade } from './ws.ts';
+import {
+  extractSessionTokenFromRequest,
+  handleWorkspaceAuthHttp,
+  resolveRequestPrincipal,
+  type WorkspaceAuthHttpContext,
+} from './workspace-auth/http-routes.ts';
+import { LocalIdentityProvider } from './workspace-auth/provider.ts';
+import { WorkspaceAuthStore } from './workspace-auth/store.ts';
+import { handleWorkspaceTeachingHttp } from './workspace-teaching/http-routes.ts';
+import { WorkspaceTeachingStore } from './workspace-teaching/store.ts';
+import { createTenantIsolationHook } from './workspace-teaching/tenant-isolation.ts';
+import { setGlobalCommandTenantHook } from '../../host/kernel/commands.ts';
 
 const STATIC_MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -101,6 +113,8 @@ export interface RunningWebServer {
   readonly host: string;
   readonly gateway: WebHostGateway;
   readonly server: Server;
+  readonly authStore: WorkspaceAuthStore;
+  readonly identityProvider: LocalIdentityProvider;
   close(): Promise<void>;
 }
 
@@ -723,6 +737,35 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     log,
   });
 
+  const authStore = new WorkspaceAuthStore(join(gateway.appDataDir, 'workspace_auth.db'));
+  const teachingStore = new WorkspaceTeachingStore(join(gateway.appDataDir, 'workspace_teaching.db'), authStore);
+  setGlobalCommandTenantHook(createTenantIsolationHook(teachingStore));
+  const identityProvider = new LocalIdentityProvider(authStore, {
+    onSessionsRevoked: (userId, reason) => {
+      gateway.disconnectUserSessions(userId, reason);
+    },
+  });
+  const bootstrapAdmin = await identityProvider.ensureBootstrapAdmin();
+  if (bootstrapAdmin.created) {
+    log(
+      `[workspace-auth] Initialized default campus admin account: username="${bootstrapAdmin.username}" tempPassword="${bootstrapAdmin.password}"`,
+    );
+  }
+  const workspaceAuthCtx: WorkspaceAuthHttpContext = {
+    store: authStore,
+    provider: identityProvider,
+    rateLimiter,
+    trustProxy,
+    isSecureRequest: (req) => isSecureRequest(req, trustProxy),
+    onTeachingLinkRevoked: ({ schoolId, teacherId, studentId, subjectId }) => {
+      teachingStore.handleTeachingLinkRevoked(schoolId, teacherId, studentId, subjectId);
+    },
+  };
+  const workspaceTeachingCtx = {
+    teachingStore,
+    authCtx: workspaceAuthCtx,
+  };
+
   let viteServer: Awaited<ReturnType<typeof import('vite').createServer>> | null = null;
   if (!prod) {
     const { createServer: createViteServer } = await import('vite');
@@ -746,7 +789,17 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       const pathname = safeDecodePathname(url.pathname);
       const clientAddress = clientAddressForRequest(req, proxyOptions);
 
-      // Auth session exchange endpoint (`POST /api/auth/session`)
+      // Multi-user Auth & Admin HTTP routes (`/api/auth/*`, `/api/admin/*`)
+      if (await handleWorkspaceAuthHttp(req, res, url, pathname, workspaceAuthCtx)) {
+        return;
+      }
+
+      // Phase 2 Teaching Loop HTTP routes (`/api/teaching/*`)
+      if (await handleWorkspaceTeachingHttp(req, res, url, pathname, workspaceTeachingCtx)) {
+        return;
+      }
+
+      // Legacy single-token session exchange endpoint (`POST /api/auth/session`)
       if (pathname === '/api/auth/session' && req.method === 'POST') {
         if (!isSameOriginRequest(req, proxyOptions)) {
           res.writeHead(403, {
@@ -835,42 +888,34 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
         return;
       }
 
-      const authCheck = isRequestAuthenticated(req, url, auth);
-      // iOS / Android 的系统级图标与 manifest 抓取器不带 cookie，这些路径必须在鉴权之前放行，
-      // 否则"添加到主屏幕"拿不到图标，装出来的 PWA 是白块。
+      const userAuth = await resolveRequestPrincipal(req, workspaceAuthCtx);
+      const authCheck = userAuth
+        ? { authenticated: true, viaQueryToken: false }
+        : isRequestAuthenticated(req, url, auth);
+      // Multi-user SPA mode: allow HTML/static frontend shell to load so React renders the LoginPage,
+      // while all `/api/*` endpoints (and `/api/ws`) remain strictly authenticated.
+      const isApiPath = pathname === '/api' || pathname.startsWith('/api/');
       const isPublicPwaRequest =
         PUBLIC_PWA_PATHS.has(pathname) && (req.method === 'GET' || req.method === 'HEAD');
-      if (!authCheck.authenticated && !isPublicPwaRequest) {
-        // 只有真的带令牌才算一次失败尝试：首屏 `GET /` 或健康检查的匿名 401 不该触发封禁。
-        const suppliedToken = url.searchParams.has('token') || extractBearerToken(req.headers.authorization) !== null;
-        if (suppliedToken) {
-          rateLimiter.recordFailure(clientAddress);
-          const blockedStatus = rateLimiter.isBlocked(clientAddress);
-          if (blockedStatus.blocked) {
-            res.writeHead(429, {
-              'Content-Type': 'application/json; charset=utf-8',
-              'Cache-Control': 'no-store',
-              'Retry-After': String(blockedStatus.retryAfterSec),
-            });
-            res.end(JSON.stringify({ error: 'Too many failed authentication attempts', retryAfterSec: blockedStatus.retryAfterSec }));
-            return;
-          }
-        }
-        const acceptsHtml = (req.headers.accept ?? '').includes('text/html') && !pathname.startsWith('/api/');
-        if (acceptsHtml) {
-          res.writeHead(401, {
-            'Content-Type': 'text/html; charset=utf-8',
-            'Cache-Control': 'no-store',
-            Vary: 'Cookie',
-          });
-          res.end(renderLoginGateHtml('', sanitizeShortcutParam(url.searchParams.get('shortcut'))));
-          return;
-        }
+      if (!authCheck.authenticated && isApiPath && !isPublicPwaRequest) {
         res.writeHead(401, {
           'Content-Type': 'application/json; charset=utf-8',
           'Cache-Control': 'no-store',
         });
         res.end(JSON.stringify({ error: 'Unauthorized' }));
+        return;
+      }
+      if (
+        userAuth &&
+        userAuth.principal.mustChangePassword &&
+        isApiPath &&
+        pathname !== '/api/health'
+      ) {
+        res.writeHead(403, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(JSON.stringify({ error: 'Password change required', code: 'MUST_CHANGE_PASSWORD' }));
         return;
       }
 
@@ -897,6 +942,24 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
           res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
           res.end('Missing scheme or path');
           return;
+        }
+        // P2-1: Enforce per-resource ownership / active-share ACL on attachment & file streams
+        if (userAuth) {
+          const idMatches = parsed.targetPath.match(/(?:att|file|note|exam|mm|mindmap|tr|trans|media|essay)_[A-Za-z0-9_-]+/g);
+          if (idMatches && idMatches.length > 0) {
+            const ownerMap = teachingStore.getResourceOwnerMap(userAuth.principal.schoolId, idMatches);
+            for (const entityId of idMatches) {
+              const ownerId = ownerMap.get(entityId);
+              if (ownerId && ownerId !== userAuth.principal.userId) {
+                const isPrivate = entityId.startsWith('essay_');
+                if (isPrivate || !teachingStore.hasActiveShareAccessById(userAuth.principal, entityId)) {
+                  res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+                  res.end(JSON.stringify({ error: 'Forbidden: 无权访问未共享给你的附件或文件流' }));
+                  return;
+                }
+              }
+            }
+          }
         }
         await gateway.handleProtocolHttp(parsed.scheme, parsed.targetPath, req, res, parsed.extraQuery);
         return;
@@ -1038,21 +1101,50 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       rejectUpgrade(socket, 403, 'Forbidden', 'Cross-origin WebSocket rejected');
       return;
     }
-    const authCheck = isRequestAuthenticated(req, url, auth);
-    if (!authCheck.authenticated) {
-      rejectUpgrade(socket, 401, 'Unauthorized', 'Invalid or missing access token');
-      return;
-    }
-    const ws = acceptWebSocketUpgrade(req, socket, head);
-    if (ws) {
-      gateway.attachWebSocket(ws);
-    }
+    void (async () => {
+      const wsToken = extractSessionTokenFromRequest(req);
+      const userSession = wsToken ? await identityProvider.validateSessionToken(wsToken) : null;
+      if (userSession) {
+        const ws = acceptWebSocketUpgrade(req, socket, head);
+        if (ws) {
+          gateway.attachWebSocket(ws, {
+            userId: userSession.principal.userId,
+            sessionId: userSession.sessionId,
+            resolvePrincipal: () => {
+              const activeSession = authStore.getActiveSessionByToken(wsToken!);
+              if (!activeSession) return null;
+              return authStore.resolvePrincipal(activeSession.userId);
+            },
+            checkQuota: (principal, cmd) => authStore.checkAndConsumeLlmQuota(principal, cmd),
+          });
+        }
+        return;
+      }
+      const authCheck = isRequestAuthenticated(req, url, auth);
+      if (!authCheck.authenticated) {
+        rejectUpgrade(socket, 401, 'Unauthorized', 'Invalid or missing session');
+        return;
+      }
+      const ws = acceptWebSocketUpgrade(req, socket, head);
+      if (ws) {
+        gateway.attachWebSocket(ws);
+      }
+    })();
   });
 
   await gateway.ready;
 
-  const launchUrl = auth.token ? `${localOrigin}/?token=${auth.token}` : `${localOrigin}/`;
-  log(`WebUI + PWA ready at ${launchUrl}`);
+  const launchUrl = `${localOrigin}/`;
+  log(`Multi-user WebUI + PWA ready at ${launchUrl}`);
+  if (bootstrapAdmin.created) {
+    log(`============================================================`);
+    log(`  初始校区管理员账号已创建:`);
+    log(`  用户名: ${bootstrapAdmin.username}`);
+    log(`  临时密码: ${bootstrapAdmin.password}`);
+    log(`============================================================`);
+  } else {
+    log(`  管理员账号已存在（默认用户名: admin；如需重置密码请运行: npm run auth:reset-admin -- 新密码）`);
+  }
 
   return {
     url: launchUrl,
@@ -1061,6 +1153,8 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     host,
     gateway,
     server: httpServer,
+    authStore,
+    identityProvider,
     async close() {
       if (viteServer) {
         await viteServer.close();
@@ -1073,6 +1167,8 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       // Close the gateway's WebSockets before awaiting that callback or shutdown can deadlock.
       await gateway.shutdown();
       await httpClosed;
+      teachingStore.close();
+      authStore.close();
     },
   };
 }

@@ -5,13 +5,36 @@ import {
   StudyBlocksIcon, StudyBooksIcon, StudyCardsIcon, StudyChatIcon,
   StudyMagicWandIcon, StudyMediaIcon, StudySettingsIcon, StudyTodoIcon,
 } from '@/components/icons/StudySidebarIcons';
-import { Database } from '@phosphor-icons/react';
+import { Database, ChalkboardTeacher, Notebook, ShieldCheck } from '@phosphor-icons/react';
+
+const LazyAdminWorkbench = lazy(() =>
+  import('@/features/workspace-auth/AdminWorkbench').then((m) => ({ default: m.AdminWorkbench })),
+);
+const LazyTeacherWorkbench = lazy(() =>
+  import('@/features/workspace-teaching/TeacherWorkbench').then((m) => ({ default: m.TeacherWorkbench })),
+);
+const LazyStudentWorkbench = lazy(() =>
+  import('@/features/workspace-teaching/StudentWorkbench').then((m) => ({ default: m.StudentWorkbench })),
+);
+
+function CampusAdminShellView() {
+  return createElement(Suspense, { fallback: null }, createElement(LazyAdminWorkbench));
+}
+function TeacherTeachingShellView() {
+  return createElement(Suspense, { fallback: null }, createElement(LazyTeacherWorkbench));
+}
+function StudentAssignmentsShellView() {
+  return createElement(Suspense, { fallback: null }, createElement(LazyStudentWorkbench));
+}
 
 // No page imports: App's existing hooks keep the exact memoized content elements,
 // props, Suspense boundaries and import timing. This component adds no DOM.
 function OfficialViewContent({ content }: ShellViewProps) { return content; }
 
 const views: ShellView[] = ([
+  { id: 'campus-admin', contentKey: 'dashboardContent', titleKey: 'workbench:apps.campusAdmin', extraClass: 'overflow-hidden', component: CampusAdminShellView },
+  { id: 'teacher-qbank', contentKey: 'dashboardContent', titleKey: 'workbench:apps.teacherQbank', extraClass: 'overflow-hidden', component: TeacherTeachingShellView },
+  { id: 'student-assignments', contentKey: 'dashboardContent', titleKey: 'workbench:apps.studentAssignments', extraClass: 'overflow-hidden', component: StudentAssignmentsShellView },
   { id: 'dashboard', contentKey: 'dashboardContent', titleKey: 'common:navigation.dashboard', extraClass: 'overflow-hidden' },
   { id: 'settings', contentKey: 'settingsContent', titleKey: 'sidebar:navigation.settings', extraClass: 'overflow-hidden', shell: { sidebarKind: 'settings', sidebarOwnsBackNavigation: true, hideExpandedSidebarToggle: true, contentClass: 'settings-view' } },
   { id: 'task-dashboard', contentKey: 'taskDashboardContent', titleKey: 'sidebar:navigation.flashcards', shell: { cardsHubTabs: true } },
@@ -29,12 +52,21 @@ const views: ShellView[] = ([
   { id: 'chat-v2-test', contentKey: 'chatV2TestContent', titleKey: 'common:navigation.chat_v2_test', visible: ({ dev }) => dev },
   { id: 'llm-playground', contentKey: 'llmPlaygroundContent', titleKey: 'common:navigation.llm_playground', visible: ({ dev }) => dev },
   { id: 'chat-v2', contentKey: 'chatV2Content', titleKey: 'sidebar:navigation.chat_v2', allowInDemo: true, shell: { chatHeader: true, mobileBackToHome: false } },
-] satisfies Omit<ShellView, 'component'>[]).map((view, index) => ({
-  ...view, component: OfficialViewContent, order: (index + 1) * 10, keepAlive: true,
+] satisfies Array<Omit<ShellView, 'component'> & { component?: ComponentType<ShellViewProps> }>).map((view, index) => ({
+  ...view, component: view.component ?? OfficialViewContent, order: (index + 1) * 10, keepAlive: true,
   shell: { sidebarKind: 'main', mobileBackToHome: true, ...view.shell },
 }));
 
 const nav: ShellNavItem[] = ([
+  { id: 'campus-admin', viewId: 'campus-admin', labelKey: 'workbench:apps.campusAdmin', fallback: '校区管理', icon: ShieldCheck,
+    desktop: { placement: 'primary' },
+    mobile: { placement: 'launcher', label: { key: 'workbench:apps.campusAdmin', fallback: '校区管理' }, ariaLabel: { key: 'workbench:apps.campusAdmin', fallback: '校区管理' } } },
+  { id: 'teacher-qbank', viewId: 'teacher-qbank', labelKey: 'workbench:apps.teacherQbank', fallback: '教学管理', icon: ChalkboardTeacher,
+    desktop: { placement: 'primary' },
+    mobile: { placement: 'launcher', label: { key: 'workbench:apps.teacherQbank', fallback: '教学管理' }, ariaLabel: { key: 'workbench:apps.teacherQbank', fallback: '教学管理' } } },
+  { id: 'student-assignments', viewId: 'student-assignments', labelKey: 'workbench:apps.studentAssignments', fallback: '我的作业与错题', icon: Notebook,
+    desktop: { placement: 'primary' },
+    mobile: { placement: 'launcher', label: { key: 'workbench:apps.studentAssignments', fallback: '作业错题' }, ariaLabel: { key: 'workbench:apps.studentAssignments', fallback: '我的作业与错题' } } },
   { id: 'chat-v2', viewId: 'chat-v2', labelKey: 'sidebar:navigation.chat_v2', fallback: '新会话', icon: StudyChatIcon,
     desktop: { placement: 'primary', chatScope: true, action: 'new-session', omitFallback: true },
     mobile: { placement: 'launcher', label: { key: 'sidebar:navigation.launcher.chat_v2', fallback: '会话' }, ariaLabel: { key: 'sidebar:navigation.sessions', fallback: '会话' } } },

@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
   FolderPlus, FileText, ArrowClockwise, Pencil, Trash, ArrowSquareOut, Chat, FolderOpen,
-  Copy, Clipboard, ArrowCounterClockwise, Warning, Star, StarHalf, CheckCircle, Cards,
+  Copy, Clipboard, ArrowCounterClockwise, Warning, Star, StarHalf, CheckCircle, Cards, ShareNetwork,
 } from '@phosphor-icons/react';
 import { Z_INDEX } from '@/config/zIndex';
 import { cn } from '@/utils/cn';
@@ -224,6 +224,22 @@ export const LearningHubContextMenu: React.FC<LearningHubContextMenuProps> = (pr
           <ContributedMenuRow item={entry.value} context={context} t={t} />
         </CommunityContentBoundary>
       ))}
+      {!isTrashView &&
+      (target.type === 'resource' || target.type === 'folder') &&
+      typeof props.onShareResource === 'function' ? (
+        <>
+          <div className="my-1 border-t border-border/35" role="separator" />
+          <MenuItem
+            icon={<ShareNetwork size={15} weight="duotone" />}
+            onClick={() => {
+              closeMenu();
+              props.onShareResource?.(target);
+            }}
+          >
+            共享范围
+          </MenuItem>
+        </>
+      ) : null}
       {canShowSpaceMountRow ? (
         <>
           <div className="my-1 border-t border-border/35" role="separator" />

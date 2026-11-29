@@ -23,6 +23,7 @@
     "preweb": "npm run version:generate",
     "web": "node web/server/main.ts",
     "web:prod": "node web/server/main.ts --prod",
+    "auth:reset-admin": "node web/server/workspace-auth/reset-admin.ts",
     "prebuild": "npm run version:generate",
     "build": "node --max-old-space-size=8192 node_modules/vite/bin/vite.js build",
     "prebuild:web": "npm run version:generate",

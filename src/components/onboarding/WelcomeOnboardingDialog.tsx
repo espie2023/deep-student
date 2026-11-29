@@ -33,6 +33,7 @@ import {
 import { OnboardingLegalDialog, type OnboardingLegalTab } from './OnboardingLegalDialog';
 import { QuickByokProvisionerCard } from './byok';
 import type { ApiConfig } from '@/types';
+import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
 
 // ============================================================================
 // 完成状态存取
@@ -93,6 +94,12 @@ export function useWelcomeOnboarding(agreementReady: boolean) {
   useEffect(() => {
     if (!agreementReady || checkedRef.current) return;
     checkedRef.current = true;
+
+    // 多用户模式下，非管理员（老师/学生）无需自行配置 API Key，静默跳过欢迎引导
+    const principal = useWorkspaceAuthStore.getState().principal;
+    if (principal && !principal.scopes.includes('ai:quota:manage')) {
+      return;
+    }
 
     // 已完成或旧版跳过标记 → 不再展示
     if (

@@ -24,6 +24,8 @@ import { DsButton } from '@/components/ui/DsButton';
 import { useImeSafeControlledValue } from '@/components/ui/shad/useImeSafeControlledValue';
 import { cn } from '../../../lib/utils';
 import { appRegistry } from '../core/appRegistry';
+import { isAppAllowedForPrincipal } from '../core/appScopePolicy';
+import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
 import { useWindowStore } from '../core/windowStore';
 import { workbenchBus } from '../core/workbenchBus';
 import type { AppDefinition } from '../core/types';
@@ -224,21 +226,27 @@ const AppsPanelComponent: React.FC<AppsPanelProps> = ({ className }) => {
     };
   }, [open, rendered]);
 
+  const principal = useWorkspaceAuthStore((s) => s.principal);
+
   const launchableApps = useMemo(() => {
     void registryVersion;
     return appRegistry.list().filter((app) => {
       if (app.showInLauncher === false) return false;
       if (app.typeId === BROWSER_APP_TYPE_ID && !browserLaunchable) return false;
+      if (!isAppAllowedForPrincipal(app.typeId, principal)) return false;
       return true;
     });
-  }, [registryVersion, browserLaunchable]);
+  }, [registryVersion, browserLaunchable, principal]);
 
   const companionApps = useMemo(() => {
     void registryVersion;
     return appRegistry.list().filter(
-      (app) => app.showInLauncher === false && STANDALONE_COMPANION_APP_TYPE_IDS.has(app.typeId),
+      (app) =>
+        app.showInLauncher === false &&
+        STANDALONE_COMPANION_APP_TYPE_IDS.has(app.typeId) &&
+        isAppAllowedForPrincipal(app.typeId, principal),
     );
-  }, [registryVersion]);
+  }, [registryVersion, principal]);
 
   const searchableApps = useMemo(
     () => (companionApps.length > 0 ? [...launchableApps, ...companionApps] : launchableApps),

@@ -2,7 +2,7 @@
  * `ctx.commands`：Tauri 命令注册表与 invoke 派发。
  */
 import { Service, type Context, type Fiber } from '@deepseek-ai/cordis';
-import type { CallContext, CommandHandler, CommandRegistry, WindowRef } from './api.ts';
+import type { CallContext, CallPrincipal, CommandHandler, CommandRegistry, WindowRef } from './api.ts';
 import { AppError, CommandError, errorDisplay, isAppErrorValue } from './error-model.ts';
 import type { CommandContract } from './contract.ts';
 import { ContractError, type ContractSet } from './contract-set.ts';
@@ -74,6 +74,30 @@ export interface DispatchRequest {
   source: WindowRef;
   /** 原始 IPC 请求头；仅 raw-body invoke 提供。 */
   headers?: Record<string, string>;
+}
+
+/**
+ * Optional multi-tenant isolation hook invoked around authenticated Host commands.
+ */
+export interface CommandTenantHook {
+  beforeInvoke?(
+    cmd: string,
+    args: Record<string, unknown>,
+    principal: CallPrincipal,
+  ): { allowed: boolean; reason?: string };
+  afterInvoke?(
+    cmd: string,
+    args: Record<string, unknown>,
+    principal: CallPrincipal,
+    value: unknown,
+  ): unknown;
+}
+
+let globalCommandTenantHook: CommandTenantHook | null = null;
+
+/** Registers the process-wide multi-tenant isolation hook for authenticated WebUI Host commands. */
+export function setGlobalCommandTenantHook(hook: CommandTenantHook | null): void {
+  globalCommandTenantHook = hook;
 }
 
 interface InFlight {
@@ -436,6 +460,22 @@ export class CommandService extends Service implements CommandRegistry {
     registration.inflight.add(call);
     const parsed = payload;
     let exact: { value: unknown } | undefined;
+    let principal: CallPrincipal | undefined;
+    const rawPrincipal = request.headers?.['x-ds-principal-json'];
+    if (typeof rawPrincipal === 'string' && rawPrincipal.length > 0) {
+      try {
+        const decodedPrincipal = JSON.parse(rawPrincipal) as CallPrincipal;
+        if (decodedPrincipal && typeof decodedPrincipal.userId === 'string') {
+          principal = Object.freeze({
+            ...decodedPrincipal,
+            roles: Object.freeze([...(decodedPrincipal.roles ?? [])]),
+            scopes: Object.freeze([...(decodedPrincipal.scopes ?? [])]),
+          });
+        }
+      } catch {
+        principal = undefined;
+      }
+    }
     const context: CallContext = Object.freeze({
       source: Object.freeze({ ...request.source }),
       signal: controller.signal,
@@ -443,11 +483,21 @@ export class CommandService extends Service implements CommandRegistry {
       payload: exactJson ? plainJsonValue(parsed) : parsed,
       exactPayload: () => (exact ??= { value: exactJson ? internalJsonValue(parsed) : parsed }).value,
       ...(request.headers !== undefined ? { headers: Object.freeze({ ...request.headers }) } : {}),
+      ...(principal !== undefined ? { principal } : {}),
     });
     try {
+      if (principal && globalCommandTenantHook?.beforeInvoke) {
+        const pre = globalCommandTenantHook.beforeInvoke(request.cmd, checked.args, principal);
+        if (!pre.allowed) {
+          return { kind: 'err', error: pre.reason ?? 'Forbidden: resource access denied' };
+        }
+      }
       const invoke = () => registration.handler(checked.args, context);
       // RUST-FIX(RF-P1-managed-plugin-install): Enter the registered plugin owner, not the object reader's context.
       let value: unknown = await (this._kernel.execution ? this._kernel.execution.run(registration.fiber, invoke) : invoke());
+      if (principal && globalCommandTenantHook?.afterInvoke) {
+        value = globalCommandTenantHook.afterInvoke(request.cmd, checked.args, principal, value);
+      }
       if (value === undefined) value = null;
       const binary = !registration.kernel && isBinaryResultContract(contract);
       if (binary) {

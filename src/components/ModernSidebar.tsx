@@ -44,6 +44,7 @@ import { useSlot } from '@/ui-kernel/react';
 import type { ShellNavItem } from '@/ui-kernel/contracts/shell';
 import { renderNavigationIcon } from '@/ui-plugins/official/shell/renderNavigationIcon';
 import { shellNavigationItems } from '@/ui-plugins/official/shell/navigation';
+import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
 import type { SlotEntry } from '@/ui-kernel/slots';
 import { isNavEntryActive, resolveNavEntryClick } from '@/app/navigation/cardsHub';
 import { useIsUILabEnabled } from '../utils/uiLabToggle';
@@ -361,10 +362,12 @@ const ModernSidebarImpl: React.FC<ModernSidebarProps> = ({
   const activeSpaceId = useStudySpaceStore((s) => s.activeSpaceId);
 
   const uiLabEnabled = useIsUILabEnabled();
+  const workspacePrincipal = useWorkspaceAuthStore((s) => s.principal);
   const navEntries = useSlot<ShellNavItem>('nav');
   const navItems = useMemo(
     () => shellNavigationItems(navEntries, { dev: import.meta.env.DEV, uiLabEnabled }, 'desktop'),
-    [navEntries, uiLabEnabled],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [navEntries, uiLabEnabled, workspacePrincipal],
   );
   const primaryItems = useMemo(
     () => navItems.filter((item) => {

@@ -102,6 +102,27 @@ export const GLOBAL_SHORTCUT_TRIGGERED = 'global-shortcut://triggered';
 // ------------------------------------------------------------------ 命令
 
 /**
+ * Authenticated multi-user principal propagated from the Web gateway into Host commands.
+ */
+export interface CallPrincipal {
+  readonly userId: string;
+  readonly schoolId: string;
+  readonly username: string;
+  readonly displayName: string;
+  readonly status: 'active' | 'suspended';
+  readonly mustChangePassword: boolean;
+  readonly roles: readonly {
+    readonly id: string;
+    readonly roleId: string;
+    readonly code: string;
+    readonly name: string;
+    readonly scopeType: string;
+    readonly scopeId: string | null;
+  }[];
+  readonly scopes: readonly string[];
+}
+
+/**
  * 一次 invoke 的调用上下文，替代 Rust 命令中注入的 Window / AppHandle 等参数。
  * @stable
  */
@@ -129,6 +150,10 @@ export interface CallContext {
    * 对应 Rust `tauri::ipc::Request::headers()`。
    */
   readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * （多用户增补）由 Web 网关在鉴权后注入的当前登录用户身份上下文。
+   */
+  readonly principal?: CallPrincipal;
 }
 
 /**

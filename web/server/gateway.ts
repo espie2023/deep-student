@@ -63,6 +63,8 @@ import {
 import { decodeRendererMessage, encodeMainMessage } from '../shared/wire.ts';
 import { WebBrowserBridge } from './browser-bridge.ts';
 import type { WebSocketConnection } from './ws.ts';
+import { authorizeHostCommand, isQuotaMeteredAiCommand } from './workspace-auth/scope-guard.ts';
+import type { AuthPrincipal } from './workspace-auth/types.ts';
 
 const DEFAULT_MAX_STAGE_UPLOAD_BYTES = 200 * 1024 * 1024;
 const EXPORT_TTL_MS = 30 * 60 * 1000;
@@ -213,9 +215,19 @@ export interface WebGatewayOptions {
   log?: (message: string) => void;
 }
 
+export interface WebSocketAuthBinding {
+  readonly userId: string;
+  readonly sessionId: string;
+  /** Re-resolves the live principal on every invoke so suspended users or role changes take effect immediately. */
+  resolvePrincipal(): AuthPrincipal | null;
+  /** Optional A10 AI quota check for quota-metered AI commands. */
+  checkQuota?(principal: AuthPrincipal, cmd: string): { allowed: boolean; reason?: string };
+}
+
 interface ConnectedTab {
   readonly id: string;
   readonly ws: WebSocketConnection;
+  readonly auth?: WebSocketAuthBinding;
 }
 
 interface PreparedExport {
@@ -609,7 +621,9 @@ export interface WebHostGateway {
   isReady(): boolean;
   isSafeMode(): boolean;
   setSafeMode(enabled: boolean): Promise<void>;
-  attachWebSocket(ws: WebSocketConnection): void;
+  attachWebSocket(ws: WebSocketConnection, auth?: WebSocketAuthBinding): void;
+  /** Immediately close all active WebSocket connections belonging to a user (e.g. on suspend or password reset). */
+  disconnectUserSessions(userId: string, reason?: string): number;
   handleProtocolHttp(
     scheme: string,
     rawPath: string,
@@ -1194,10 +1208,23 @@ export function createWebHostGateway(options: WebGatewayOptions): WebHostGateway
       pluginUi = new PluginUiRegistry(runtimeSafeMode);
       await restartHost();
     },
-    attachWebSocket(ws: WebSocketConnection) {
+    disconnectUserSessions(userId: string, reason = 'Session revoked'): number {
+      let closed = 0;
+      for (const tab of [...tabs.values()]) {
+        if (tab.auth?.userId === userId) {
+          closed += 1;
+          tab.ws.close(4001, reason);
+          tabs.delete(tab.id);
+          runtime.webviewGone(tab.id, 'window-closed');
+        }
+      }
+      return closed;
+    },
+    attachWebSocket(ws: WebSocketConnection, auth?: WebSocketAuthBinding) {
       const tab: ConnectedTab = {
         id: `web-${tabSeq++}`,
         ws,
+        ...(auth ? { auth } : {}),
       };
       tabs.set(tab.id, tab);
 
@@ -1224,9 +1251,50 @@ export function createWebHostGateway(options: WebGatewayOptions): WebHostGateway
         }
         const msg = checked.message;
         if (msg.type === 'invoke') {
+          // Strip any client-supplied principal headers to prevent identity spoofing.
+          const sanitizedHeaders: Record<string, string> = {};
+          for (const [k, v] of Object.entries(msg.headers ?? {})) {
+            if (!k.toLowerCase().startsWith('x-ds-principal-')) {
+              sanitizedHeaders[k] = v;
+            }
+          }
+          if (tab.auth) {
+            const livePrincipal = tab.auth.resolvePrincipal();
+            const decision = authorizeHostCommand(msg.cmd, livePrincipal);
+            if (!decision.allowed) {
+              sendToTab(tab, {
+                type: 'result',
+                callbackId: msg.error,
+                otherId: msg.callback,
+                body: ShellRuntime.encodeBody(decision.reason ?? 'Forbidden'),
+              });
+              if (!livePrincipal || livePrincipal.status !== 'active') {
+                ws.close(4001, 'Session revoked or account suspended');
+              }
+              return;
+            }
+            if (livePrincipal && tab.auth.checkQuota && isQuotaMeteredAiCommand(msg.cmd)) {
+              const quotaDecision = tab.auth.checkQuota(livePrincipal, msg.cmd);
+              if (!quotaDecision.allowed) {
+                sendToTab(tab, {
+                  type: 'result',
+                  callbackId: msg.error,
+                  otherId: msg.callback,
+                  body: ShellRuntime.encodeBody(quotaDecision.reason ?? 'AI quota exceeded'),
+                });
+                return;
+              }
+            }
+            if (livePrincipal) {
+              sanitizedHeaders['x-ds-principal-json'] = JSON.stringify(livePrincipal);
+              sanitizedHeaders['x-ds-principal-user-id'] = livePrincipal.userId;
+              sanitizedHeaders['x-ds-principal-school-id'] = livePrincipal.schoolId;
+            }
+          }
+          const forwardMsg = { ...msg, headers: sanitizedHeaders };
           // Keep the canonical main capability identity, but give each connection its own
           // resource/pending-invoke domain and reply route (callback ids are tab-local).
-          runtime.handleWebviewInvoke(virtualMainWindow as never, tab.id, msg, `${options.localOrigin}/`, 'main');
+          runtime.handleWebviewInvoke(virtualMainWindow as never, tab.id, forwardMsg, `${options.localOrigin}/`, 'main');
         } else if (msg.type === 'drag-drop' && msg.phase === 'drop' && msg.paths) {
           for (const p of msg.paths) {
             fsRuntime.allowFile(p);

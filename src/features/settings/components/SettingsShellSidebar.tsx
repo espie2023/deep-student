@@ -7,6 +7,7 @@ import { settingsNavigation } from '@/ui-plugins/official/settings/navigation';
 import { isMobilePlatform } from '@/utils/platform';
 import { useSettingsShellStore } from '@/stores/settingsShellStore';
 import { mergeDataGovernanceSearchEntries } from './useSettingsNavigation';
+import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
 
 interface SettingsShellSidebarProps {
   isSmallScreen: boolean;
@@ -27,13 +28,18 @@ export const SettingsShellSidebar: React.FC<SettingsShellSidebarProps> = ({
   const { t } = useTranslation(['settings', 'common', 'data', 'workbench', 'sync', 'cloudStorage']);
   const entries = useSlot<SettingsSection>('settings.sections');
   const isMobile = isMobilePlatform();
+  const principal = useWorkspaceAuthStore((state) => state.principal);
+  const activeMode = useWorkspaceAuthStore((state) => state.activeMode);
   const { sidebarNavItems, sidebarCategories, settingsSearchIndex } = useMemo(() => {
     const nav = settingsNavigation(entries, t, { isMobile });
+    const hasDataGovernance = nav.sidebarNavItems.some((item) => item.value === 'data-governance');
     return {
       ...nav,
-      settingsSearchIndex: mergeDataGovernanceSearchEntries(nav.settingsSearchIndex, t),
+      settingsSearchIndex: hasDataGovernance
+        ? mergeDataGovernanceSearchEntries(nav.settingsSearchIndex, t)
+        : nav.settingsSearchIndex,
     };
-  }, [entries, t, isMobile]);
+  }, [entries, t, isMobile, principal, activeMode]);
   const activeTab = useSettingsShellStore((state) => state.activeTab);
   const requestTabChange = useSettingsShellStore((state) => state.requestTabChange);
 

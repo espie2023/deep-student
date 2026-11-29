@@ -45,4 +45,5 @@ export interface LearningHubContextMenuProps {
   onMountToSpace?: (target: ContextMenuTarget) => void;
   onUnmountFromCurrentFolder?: (mountId: string) => void;
   activeMountId?: string | null;
+  onShareResource?: (target: ContextMenuTarget) => void;
 }

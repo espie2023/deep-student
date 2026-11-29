@@ -51,6 +51,14 @@ import {
   type ResourceType,
 } from '../workspaceTreeModel';
 import { IconButton } from './WorkspaceTabStrip';
+import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
+import { ResourceShareDialog } from '@/features/workspace-teaching/ResourceShareDialog';
+import {
+  SharedCategoryTabs,
+  SharedResourceListPanel,
+  type ResourceCategoryKey,
+} from '@/features/workspace-teaching/SharedCategoryTabs';
+import type { ShareableResourceType } from '@/features/workspace-teaching/api';
 
 const TREE_SKELETON_ROWS: Array<{ indent: number; width: string }> = [
   { indent: 0, width: '68%' },
@@ -256,27 +264,52 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
     else console.error(`[NotesWorkspaceApp] resource.contextMenu "${entry.id}" failed`, error);
   }, [uiKernel]);
 
+  const principal = useWorkspaceAuthStore((s) => s.principal);
+  const [resourceCategory, setResourceCategory] = useState<ResourceCategoryKey>('mine');
+  const [sharingItem, setSharingItem] = useState<NotesWorkspaceTreeItem | null>(null);
+  const canShareNotes = useMemo(() => {
+    if (!principal) return false;
+    return principal.scopes.some(
+      (s) =>
+        s === 'resource:share:class' ||
+        s === 'resource:share:subject_grade' ||
+        s === 'resource:share:school' ||
+        s === 'resource:share:teacher',
+    );
+  }, [principal]);
+
   const getTreeMenuItems = useCallback((
     item: NotesWorkspaceTreeItem,
     helpers: { beginRename: () => void },
-  ): NotesWorkspaceTreeMenuItem[] => resolveNotesTreeMenu(treeMenuEntries, {
-    scope: 'notes-tree',
-    // TreeContextMenu closes the menu after every row it runs
-    closeMenu: () => {},
-    item: {
-      id: item.id,
-      name: item.name,
-      kind: item.kind,
-      favorite: item.favorite,
-      path: item.path,
-      canRename: item.canRename,
-      canMove: item.canMove,
-    },
-    beginRename: helpers.beginRename,
-    createFolderId: resolveCreateFolderId(item) ?? null,
-    canDelete: item.kind === 'folder' ? isStableVfsFolderId(item.id) : true,
-    actions: treeMenuActions,
-  }, t, reportTreeMenuError), [reportTreeMenuError, resolveCreateFolderId, t, treeMenuActions, treeMenuEntries]);
+  ): NotesWorkspaceTreeMenuItem[] => {
+    const base = resolveNotesTreeMenu(treeMenuEntries, {
+      scope: 'notes-tree',
+      // TreeContextMenu closes the menu after every row it runs
+      closeMenu: () => {},
+      item: {
+        id: item.id,
+        name: item.name,
+        kind: item.kind,
+        favorite: item.favorite,
+        path: item.path,
+        canRename: item.canRename,
+        canMove: item.canMove,
+      },
+      beginRename: helpers.beginRename,
+      createFolderId: resolveCreateFolderId(item) ?? null,
+      canDelete: item.kind === 'folder' ? isStableVfsFolderId(item.id) : true,
+      actions: treeMenuActions,
+    }, t, reportTreeMenuError);
+    if (!canShareNotes) return base;
+    return [
+      {
+        id: 'workspace-share-resource',
+        label: '共享范围',
+        onSelect: () => setSharingItem(item),
+      },
+      ...base,
+    ];
+  }, [canShareNotes, reportTreeMenuError, resolveCreateFolderId, t, treeMenuActions, treeMenuEntries]);
 
   // 新建按资源类型归组；库级操作始终收进菜单，避免侧栏宽度与窗口分级不一致时溢出。
   const explorerCreateActions: ExplorerOverflowAction[] = [
@@ -570,6 +603,25 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
           </div>
         </div>
       )}
+      <div className="px-2 pb-1.5">
+        <SharedCategoryTabs
+          value={resourceCategory}
+          onChange={setResourceCategory}
+          className="w-full"
+        />
+      </div>
+      {resourceCategory !== 'mine' ? (
+        <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2">
+          <SharedResourceListPanel
+            category={resourceCategory}
+            onOpenResource={(share) => {
+              const targetType = share.resourceType === 'mindmap' ? 'mindmap' : 'note';
+              void onOpenResource({ type: targetType, id: share.resourceId }, share.resourceTitle || share.resourceId);
+              onCloseExplorerIfCompact();
+            }}
+          />
+        </div>
+      ) : (
       <div className="notes-tree-host" aria-live="polite">
         {loading && !hasTreeItems ? (
               <div
@@ -691,6 +743,19 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
               />
             )}
       </div>
+      )}
+      {sharingItem && (
+        <ResourceShareDialog
+          open={Boolean(sharingItem)}
+          onClose={() => setSharingItem(null)}
+          resourceType={
+            (sharingItem.kind === 'mindmap' ? 'mindmap' : sharingItem.kind === 'folder' ? 'folder' : 'note') as ShareableResourceType
+          }
+          resourceId={sharingItem.id}
+          resourceTitle={sharingItem.name}
+          resourceMeta={{ dstuPath: sharingItem.path, resourceType: sharingItem.kind }}
+        />
+      )}
     </WorkbenchSidebarSurface>
   );
 };

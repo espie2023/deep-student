@@ -1,0 +1,578 @@
+/**
+ * HTTP REST API routes for Phase 2 (`/api/teaching/*`).
+ * All routes enforce live authentication, `mustChangePassword === false`,
+ * Same-Origin CSRF checks on mutations, and live Scope / ReBAC checks in `WorkspaceTeachingStore`.
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { isSameOriginRequest } from '../auth.ts';
+import { resolveRequestPrincipal, type WorkspaceAuthHttpContext } from '../workspace-auth/http-routes.ts';
+import { hasScope } from '../workspace-auth/scopes.ts';
+import { TeachingError, type WorkspaceTeachingStore } from './store.ts';
+import type {
+  AnswerReleasePolicy,
+  AssignmentItemDraft,
+  ErrorReasonType,
+  MasteryStatus,
+  MistakeOriginType,
+  QuestionStatus,
+  QuestionType,
+  ShareableResourceType,
+  ShareLevel,
+  SharePermission,
+} from './types.ts';
+
+export interface WorkspaceTeachingHttpContext {
+  readonly teachingStore: WorkspaceTeachingStore;
+  readonly authCtx: WorkspaceAuthHttpContext;
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(body));
+}
+
+async function readJsonBody(req: IncomingMessage, maxBytes = 256 * 1024): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+    total += buf.byteLength;
+    if (total > maxBytes) throw new TeachingError(413, 'Request body too large');
+    chunks.push(buf);
+  }
+  const text = Buffer.concat(chunks, total).toString('utf8').trim();
+  if (!text) return {};
+  const parsed = JSON.parse(text) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new TeachingError(400, 'Expected JSON object');
+  }
+  return parsed as Record<string, unknown>;
+}
+
+export async function handleWorkspaceTeachingHttp(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  pathname: string,
+  ctx: WorkspaceTeachingHttpContext,
+): Promise<boolean> {
+  if (!pathname.startsWith('/api/teaching/') && !pathname.startsWith('/api/resources/')) return false;
+
+  const method = (req.method ?? 'GET').toUpperCase();
+  if (method !== 'GET' && !isSameOriginRequest(req, { trustProxy: ctx.authCtx.trustProxy })) {
+    sendJson(res, 403, { error: 'Cross-origin request rejected' });
+    return true;
+  }
+
+  const auth = await resolveRequestPrincipal(req, ctx.authCtx);
+  if (!auth) {
+    sendJson(res, 401, { error: 'Unauthorized' });
+    return true;
+  }
+  const { principal } = auth;
+  if (principal.status !== 'active') {
+    sendJson(res, 403, { error: 'Account is suspended' });
+    return true;
+  }
+  if (principal.mustChangePassword) {
+    sendJson(res, 403, { error: 'Password change required', code: 'MUST_CHANGE_PASSWORD' });
+    return true;
+  }
+
+  const { teachingStore } = ctx;
+  const authStore = ctx.authCtx.store;
+
+  try {
+    // ------------------------------------------------------------------ Context & Directory
+    if (pathname === '/api/teaching/context' && method === 'GET') {
+      const subjects = authStore.listSubjects(principal.schoolId);
+      const grades = authStore.listGrades(principal.schoolId);
+      const classes = authStore.listClasses(principal.schoolId);
+      const allUsers = authStore.listUsers(principal.schoolId).filter((u) => u.status === 'active');
+      const userSummary = (u: { id: string; username: string; displayName: string }) => ({
+        id: u.id,
+        username: u.username,
+        displayName: u.displayName,
+      });
+
+      const isTeacher = hasScope(principal, 'qbank:item:manage:own') || hasScope(principal, 'assignment:manage:own');
+      const isStudent = hasScope(principal, 'assignment:take:assigned') || hasScope(principal, 'mistake:manage:own');
+
+      const myTeachingLinks = isTeacher
+        ? authStore.listTeacherStudentLinks({ schoolId: principal.schoolId, teacherId: principal.userId })
+        : isStudent
+          ? authStore.listTeacherStudentLinks({ schoolId: principal.schoolId, studentId: principal.userId })
+          : [];
+
+      const linkedStudentIds = new Set(myTeachingLinks.map((l) => l.studentId));
+      const linkedTeacherIds = new Set(myTeachingLinks.map((l) => l.teacherId));
+
+      const isAdminGovernance =
+        hasScope(principal, 'resource:share:manage:all') ||
+        hasScope(principal, 'assignment:manage:all') ||
+        hasScope(principal, 'feedback:read:all');
+
+      const sameSchoolTeachers =
+        isTeacher || isAdminGovernance
+          ? allUsers
+              .filter((u) => u.id !== principal.userId && u.roles.some((r) => r.code === 'teacher'))
+              .map(userSummary)
+          : [];
+
+      const allTeachers = isAdminGovernance
+        ? allUsers.filter((u) => u.roles.some((r) => r.code === 'teacher')).map(userSummary)
+        : [];
+      const allStudents = isAdminGovernance
+        ? allUsers.filter((u) => u.roles.some((r) => r.code === 'student')).map(userSummary)
+        : [];
+
+      sendJson(res, 200, {
+        subjects,
+        grades,
+        classes,
+        teachingLinks: myTeachingLinks,
+        linkedStudents: allUsers.filter((u) => linkedStudentIds.has(u.id)).map(userSummary),
+        linkedTeachers: allUsers.filter((u) => linkedTeacherIds.has(u.id)).map(userSummary),
+        colleagueTeachers: sameSchoolTeachers,
+        myTeacherSubjects: isTeacher ? authStore.listTeacherSubjects(principal.schoolId, principal.userId) : [],
+        allTeachers,
+        allStudents,
+      });
+      return true;
+    }
+
+    // ------------------------------------------------------------------ Unified Multi-Object Resource Shares
+    if (pathname === '/api/resources/shares/mine' && method === 'GET') {
+      const shares = teachingStore.listMyResourceShares(principal, {
+        resourceType: (url.searchParams.get('resourceType') as ShareableResourceType | null) ?? undefined,
+        resourceId: url.searchParams.get('resourceId') ?? undefined,
+        includeRevoked: url.searchParams.get('includeRevoked') === '1',
+      });
+      sendJson(res, 200, { shares });
+      return true;
+    }
+
+    if (pathname === '/api/resources/shares/received' && method === 'GET') {
+      const cat = url.searchParams.get('category');
+      const shares = teachingStore.listSharedResourcesForUser(principal, {
+        resourceType: (url.searchParams.get('resourceType') as ShareableResourceType | null) ?? undefined,
+        category: cat === 'class' || cat === 'school' || cat === 'teacher' ? cat : undefined,
+        classId: url.searchParams.get('classId') ?? undefined,
+        subjectId: url.searchParams.get('subjectId') ?? undefined,
+        gradeId: url.searchParams.get('gradeId') ?? undefined,
+      });
+      sendJson(res, 200, { shares });
+      return true;
+    }
+
+    if (pathname === '/api/resources/shares' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const share = teachingStore.createResourceShare(principal, {
+        resourceType: (body.resourceType as ShareableResourceType) ?? 'file',
+        resourceId: String(body.resourceId ?? ''),
+        resourceTitle: typeof body.resourceTitle === 'string' ? body.resourceTitle : '',
+        resourceMeta:
+          body.resourceMeta && typeof body.resourceMeta === 'object' && !Array.isArray(body.resourceMeta)
+            ? (body.resourceMeta as Record<string, unknown>)
+            : {},
+        shareLevel: (body.shareLevel as ShareLevel) ?? 'class',
+        targetUserId: typeof body.targetUserId === 'string' ? body.targetUserId : null,
+        targetClassId: typeof body.targetClassId === 'string' ? body.targetClassId : null,
+        targetSubjectId: typeof body.targetSubjectId === 'string' ? body.targetSubjectId : null,
+        targetGradeId: typeof body.targetGradeId === 'string' ? body.targetGradeId : null,
+        permission: (body.permission as SharePermission) ?? 'view',
+      });
+      sendJson(res, 201, { share });
+      return true;
+    }
+
+    const resRevokeMatch = /^\/api\/resources\/shares\/([^/]+)\/revoke$/.exec(pathname);
+    if (resRevokeMatch && method === 'POST') {
+      teachingStore.revokeShare(principal, decodeURIComponent(resRevokeMatch[1]!));
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    // ------------------------------------------------------------------ Admin Campus-Wide Teaching Governance
+    if (pathname === '/api/teaching/admin/shares' && method === 'GET') {
+      const shares = teachingStore.listAllResourceSharesForAdmin(principal, {
+        resourceType: (url.searchParams.get('resourceType') as ShareableResourceType | null) ?? undefined,
+        shareLevel: (url.searchParams.get('shareLevel') as ShareLevel | null) ?? undefined,
+        granterId: url.searchParams.get('granterId') ?? undefined,
+        targetClassId: url.searchParams.get('targetClassId') ?? undefined,
+        targetSubjectId: url.searchParams.get('targetSubjectId') ?? undefined,
+        targetGradeId: url.searchParams.get('targetGradeId') ?? undefined,
+        includeRevoked: url.searchParams.get('includeRevoked') === '1',
+      });
+      sendJson(res, 200, { shares });
+      return true;
+    }
+
+    if (pathname === '/api/teaching/admin/assignments' && method === 'GET') {
+      const assignments = teachingStore.listAllAssignmentsForAdmin(principal, {
+        teacherId: url.searchParams.get('teacherId') ?? undefined,
+        subjectId: url.searchParams.get('subjectId') ?? undefined,
+        status: url.searchParams.get('status') ?? undefined,
+      });
+      sendJson(res, 200, { assignments });
+      return true;
+    }
+
+    if (pathname === '/api/teaching/admin/feedbacks' && method === 'GET') {
+      const status = url.searchParams.get('status');
+      const feedbacks = teachingStore.listAllStudentSharesForAdmin(principal, {
+        teacherId: url.searchParams.get('teacherId') ?? undefined,
+        studentId: url.searchParams.get('studentId') ?? undefined,
+        subjectId: url.searchParams.get('subjectId') ?? undefined,
+        status: status === 'active' || status === 'revoked' ? status : undefined,
+      });
+      sendJson(res, 200, { feedbacks });
+      return true;
+    }
+
+    // ------------------------------------------------------------------ Notifications
+    if (pathname === '/api/teaching/notifications' && method === 'GET') {
+      sendJson(res, 200, { notifications: teachingStore.listNotifications(principal) });
+      return true;
+    }
+
+    const notifReadMatch = /^\/api\/teaching\/notifications\/([^/]+)\/read$/.exec(pathname);
+    if (notifReadMatch && method === 'POST') {
+      teachingStore.markNotificationRead(principal, decodeURIComponent(notifReadMatch[1]!));
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    // ------------------------------------------------------------------ Teacher Question Bank
+    if (pathname === '/api/teaching/questions' && method === 'GET') {
+      const questions = teachingStore.listMyQuestions(principal, {
+        subjectId: url.searchParams.get('subjectId') ?? undefined,
+        gradeId: url.searchParams.get('gradeId') ?? undefined,
+        questionType: url.searchParams.get('questionType') ?? undefined,
+        difficulty: url.searchParams.get('difficulty') ?? undefined,
+        status: url.searchParams.get('status') ?? undefined,
+      });
+      sendJson(res, 200, { questions });
+      return true;
+    }
+
+    if (pathname === '/api/teaching/questions' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const question = teachingStore.createQuestion(principal, {
+        subjectId: String(body.subjectId ?? ''),
+        gradeId: typeof body.gradeId === 'string' && body.gradeId ? body.gradeId : null,
+        questionType: (body.questionType as QuestionType) ?? 'single_choice',
+        stem: String(body.stem ?? ''),
+        options: Array.isArray(body.options) ? body.options.map(String) : [],
+        answer: String(body.answer ?? ''),
+        explanation: String(body.explanation ?? ''),
+        difficulty: (body.difficulty as 'easy' | 'medium' | 'hard') ?? 'medium',
+        knowledgePoints: Array.isArray(body.knowledgePoints) ? body.knowledgePoints.map(String) : [],
+        tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
+        attachments: Array.isArray(body.attachments) ? body.attachments.map(String) : [],
+        status: (body.status as QuestionStatus) ?? 'published',
+      });
+      sendJson(res, 201, { question });
+      return true;
+    }
+
+    if (pathname === '/api/teaching/questions/shared' && method === 'GET') {
+      const shareLevel = (url.searchParams.get('shareLevel') as ShareLevel | null) ?? undefined;
+      const questions = teachingStore.listSharedQuestionsForTeacher(principal, {
+        shareLevel,
+        subjectId: url.searchParams.get('subjectId') ?? undefined,
+        gradeId: url.searchParams.get('gradeId') ?? undefined,
+      });
+      sendJson(res, 200, { questions });
+      return true;
+    }
+
+    const qDetailMatch = /^\/api\/teaching\/questions\/([^/]+)$/.exec(pathname);
+    if (qDetailMatch) {
+      const qid = decodeURIComponent(qDetailMatch[1]!);
+      if (method === 'GET') {
+        sendJson(res, 200, { question: teachingStore.getQuestionForTeacher(principal, qid) });
+        return true;
+      }
+      if (method === 'PUT') {
+        const body = await readJsonBody(req);
+        const question = teachingStore.updateQuestion(principal, qid, {
+          ...(typeof body.subjectId === 'string' ? { subjectId: body.subjectId } : {}),
+          ...(body.gradeId !== undefined ? { gradeId: typeof body.gradeId === 'string' && body.gradeId ? body.gradeId : null } : {}),
+          ...(typeof body.questionType === 'string' ? { questionType: body.questionType as QuestionType } : {}),
+          ...(typeof body.stem === 'string' ? { stem: body.stem } : {}),
+          ...(Array.isArray(body.options) ? { options: body.options.map(String) } : {}),
+          ...(typeof body.answer === 'string' ? { answer: body.answer } : {}),
+          ...(typeof body.explanation === 'string' ? { explanation: body.explanation } : {}),
+          ...(typeof body.difficulty === 'string' ? { difficulty: body.difficulty as 'easy' | 'medium' | 'hard' } : {}),
+          ...(Array.isArray(body.knowledgePoints) ? { knowledgePoints: body.knowledgePoints.map(String) } : {}),
+          ...(Array.isArray(body.tags) ? { tags: body.tags.map(String) } : {}),
+          ...(typeof body.status === 'string' ? { status: body.status as QuestionStatus } : {}),
+        });
+        sendJson(res, 200, { question });
+        return true;
+      }
+    }
+
+    const qShareMatch = /^\/api\/teaching\/questions\/([^/]+)\/shares$/.exec(pathname);
+    if (qShareMatch) {
+      const qid = decodeURIComponent(qShareMatch[1]!);
+      if (method === 'GET') {
+        sendJson(res, 200, { shares: teachingStore.listSharesForQuestion(principal, qid) });
+        return true;
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req);
+        const share = teachingStore.shareQuestion(principal, qid, {
+          shareLevel: (body.shareLevel as ShareLevel) ?? 'user',
+          targetUserId: typeof body.targetUserId === 'string' ? body.targetUserId : null,
+          targetClassId: typeof body.targetClassId === 'string' ? body.targetClassId : null,
+          targetGradeId: typeof body.targetGradeId === 'string' ? body.targetGradeId : null,
+          permission: (body.permission as SharePermission) ?? 'use_in_assignment',
+        });
+        sendJson(res, 201, { share });
+        return true;
+      }
+    }
+
+    const qCopyMatch = /^\/api\/teaching\/questions\/([^/]+)\/copy$/.exec(pathname);
+    if (qCopyMatch && method === 'POST') {
+      const qid = decodeURIComponent(qCopyMatch[1]!);
+      sendJson(res, 201, { question: teachingStore.copySharedQuestion(principal, qid) });
+      return true;
+    }
+
+    const revokeShareMatch = /^\/api\/teaching\/shares\/([^/]+)\/revoke$/.exec(pathname);
+    if (revokeShareMatch && method === 'POST') {
+      teachingStore.revokeShare(principal, decodeURIComponent(revokeShareMatch[1]!));
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    // ------------------------------------------------------------------ Teacher Assignments & Grading
+    if (pathname === '/api/teaching/assignments' && method === 'GET') {
+      sendJson(res, 200, { assignments: teachingStore.listTeacherAssignments(principal) });
+      return true;
+    }
+
+    if (pathname === '/api/teaching/assignments' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const assignment = teachingStore.createAssignmentDraft(principal, {
+        subjectId: String(body.subjectId ?? ''),
+        title: String(body.title ?? ''),
+        instructions: String(body.instructions ?? ''),
+        dueAt: typeof body.dueAt === 'string' && body.dueAt ? body.dueAt : null,
+        answerReleasePolicy: (body.answerReleasePolicy as AnswerReleasePolicy) ?? 'after_grade',
+        items: Array.isArray(body.items) ? (body.items as AssignmentItemDraft[]) : [],
+        studentIds: Array.isArray(body.studentIds) ? body.studentIds.map(String) : [],
+        classIds: Array.isArray(body.classIds) ? body.classIds.map(String) : [],
+      });
+      sendJson(res, 201, { assignment });
+      return true;
+    }
+
+    const asgActionMatch = /^\/api\/teaching\/assignments\/([^/]+)\/(publish|recall|extend|submissions)$/.exec(pathname);
+    if (asgActionMatch) {
+      const asgId = decodeURIComponent(asgActionMatch[1]!);
+      const action = asgActionMatch[2]!;
+      if (action === 'publish' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = teachingStore.publishAssignment(principal, asgId, {
+          idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
+          studentIds: Array.isArray(body.studentIds) ? body.studentIds.map(String) : undefined,
+          classIds: Array.isArray(body.classIds) ? body.classIds.map(String) : undefined,
+        });
+        sendJson(res, 200, result);
+        return true;
+      }
+      if (action === 'recall' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const assignment = teachingStore.recallAssignment(principal, asgId, String(body.reason ?? ''));
+        sendJson(res, 200, { assignment });
+        return true;
+      }
+      if (action === 'extend' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const assignment = teachingStore.extendAssignmentDeadline(
+          principal,
+          asgId,
+          String(body.dueAt ?? ''),
+          typeof body.studentId === 'string' ? body.studentId : undefined,
+        );
+        sendJson(res, 200, { assignment });
+        return true;
+      }
+      if (action === 'submissions' && method === 'GET') {
+        sendJson(res, 200, teachingStore.listAssignmentSubmissionsForTeacher(principal, asgId));
+        return true;
+      }
+    }
+
+    const subActionMatch = /^\/api\/teaching\/submissions\/([^/]+)\/(grade|return)$/.exec(pathname);
+    if (subActionMatch && method === 'POST') {
+      const subId = decodeURIComponent(subActionMatch[1]!);
+      const action = subActionMatch[2]!;
+      const body = await readJsonBody(req);
+      if (action === 'grade') {
+        const submission = teachingStore.gradeSubmission(principal, subId, {
+          teacherComment: typeof body.teacherComment === 'string' ? body.teacherComment : undefined,
+          grades: Array.isArray(body.grades)
+            ? (body.grades as Array<{ assignmentItemId: string; score: number; teacherFeedback?: string; reason?: string }>)
+            : [],
+        });
+        sendJson(res, 200, { submission });
+        return true;
+      }
+      if (action === 'return') {
+        const submission = teachingStore.returnSubmissionForRedo(principal, subId, String(body.comment ?? ''));
+        sendJson(res, 200, { submission });
+        return true;
+      }
+    }
+
+    // ------------------------------------------------------------------ Student Assignments
+    if (pathname === '/api/teaching/student/assignments' && method === 'GET') {
+      sendJson(res, 200, { assignments: teachingStore.listStudentAssignments(principal) });
+      return true;
+    }
+
+    const saDetailMatch = /^\/api\/teaching\/student\/assignments\/([^/]+)$/.exec(pathname);
+    if (saDetailMatch && method === 'GET') {
+      sendJson(res, 200, teachingStore.getStudentAssignmentDetail(principal, decodeURIComponent(saDetailMatch[1]!)));
+      return true;
+    }
+
+    const saSubmitMatch = /^\/api\/teaching\/student\/assignments\/([^/]+)\/(draft|submit)$/.exec(pathname);
+    if (saSubmitMatch && method === 'POST') {
+      const saId = decodeURIComponent(saSubmitMatch[1]!);
+      const isSubmit = saSubmitMatch[2] === 'submit';
+      const body = await readJsonBody(req);
+      const submission = teachingStore.saveOrSubmitStudentAssignment(principal, saId, {
+        submit: isSubmit,
+        answers: Array.isArray(body.answers)
+          ? (body.answers as Array<{ assignmentItemId: string; answerText: string; attachments?: string[] }>)
+          : [],
+      });
+      sendJson(res, 200, { submission });
+      return true;
+    }
+
+    // ------------------------------------------------------------------ Student Mistakes & Self-Authoring
+    if (pathname === '/api/teaching/student/mistakes' && method === 'GET') {
+      const mistakes = teachingStore.listStudentMistakes(principal, {
+        subjectId: url.searchParams.get('subjectId') ?? undefined,
+        masteryStatus: (url.searchParams.get('masteryStatus') as MasteryStatus | null) ?? undefined,
+        originType: (url.searchParams.get('originType') as MistakeOriginType | null) ?? undefined,
+        includeHidden: url.searchParams.get('includeHidden') === '1',
+      });
+      sendJson(res, 200, { mistakes });
+      return true;
+    }
+
+    if (pathname === '/api/teaching/student/mistakes' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const mistake = teachingStore.createStudentMistake(principal, {
+        subjectId: String(body.subjectId ?? ''),
+        originType: (body.originType as 'manual_record' | 'student_authored' | 'ai_variant') ?? 'manual_record',
+        questionType: (body.questionType as QuestionType) ?? 'subjective',
+        stem: String(body.stem ?? ''),
+        options: Array.isArray(body.options) ? body.options.map(String) : [],
+        referenceAnswer: String(body.referenceAnswer ?? ''),
+        studentAnswer: String(body.studentAnswer ?? ''),
+        explanation: String(body.explanation ?? ''),
+        knowledgePoints: Array.isArray(body.knowledgePoints) ? body.knowledgePoints.map(String) : [],
+        attachments: Array.isArray(body.attachments) ? body.attachments.map(String) : [],
+        errorReasonType: (body.errorReasonType as ErrorReasonType | null) ?? null,
+        errorReasonNote: String(body.errorReasonNote ?? ''),
+        correctionContent: String(body.correctionContent ?? ''),
+      });
+      sendJson(res, 201, { mistake });
+      return true;
+    }
+
+    const mstUpdateMatch = /^\/api\/teaching\/student\/mistakes\/([^/]+)$/.exec(pathname);
+    if (mstUpdateMatch && method === 'PUT') {
+      const body = await readJsonBody(req);
+      const mistake = teachingStore.updateStudentMistake(principal, decodeURIComponent(mstUpdateMatch[1]!), {
+        ...(body.errorReasonType !== undefined ? { errorReasonType: body.errorReasonType as ErrorReasonType | null } : {}),
+        ...(typeof body.errorReasonNote === 'string' ? { errorReasonNote: body.errorReasonNote } : {}),
+        ...(typeof body.correctionContent === 'string' ? { correctionContent: body.correctionContent } : {}),
+        ...(Array.isArray(body.correctionImages) ? { correctionImages: body.correctionImages.map(String) } : {}),
+        ...(typeof body.masteryStatus === 'string' ? { masteryStatus: body.masteryStatus as MasteryStatus } : {}),
+        ...(typeof body.referenceAnswer === 'string' ? { referenceAnswer: body.referenceAnswer } : {}),
+        ...(typeof body.explanation === 'string' ? { explanation: body.explanation } : {}),
+      });
+      sendJson(res, 200, { mistake });
+      return true;
+    }
+
+    const mstHideMatch = /^\/api\/teaching\/student\/mistakes\/([^/]+)\/hide$/.exec(pathname);
+    if (mstHideMatch && method === 'POST') {
+      teachingStore.hideStudentMistake(principal, decodeURIComponent(mstHideMatch[1]!));
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    // ------------------------------------------------------------------ Student Directed Shares & Teacher Feedback
+    if (pathname === '/api/teaching/student/shares' && method === 'GET') {
+      sendJson(res, 200, { shares: teachingStore.listStudentOwnShares(principal) });
+      return true;
+    }
+
+    if (pathname === '/api/teaching/student/shares' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const share = teachingStore.createStudentShare(principal, {
+        teacherId: String(body.teacherId ?? ''),
+        subjectId: String(body.subjectId ?? ''),
+        mistakeIds: Array.isArray(body.mistakeIds) ? body.mistakeIds.map(String) : [],
+        learningRecords: Array.isArray(body.learningRecords) ? (body.learningRecords as Record<string, unknown>[]) : [],
+        note: String(body.note ?? ''),
+      });
+      sendJson(res, 201, { share });
+      return true;
+    }
+
+    const stuRevokeShareMatch = /^\/api\/teaching\/student\/shares\/([^/]+)\/revoke$/.exec(pathname);
+    if (stuRevokeShareMatch && method === 'POST') {
+      const share = teachingStore.revokeStudentShare(principal, decodeURIComponent(stuRevokeShareMatch[1]!));
+      sendJson(res, 200, { share });
+      return true;
+    }
+
+    if (pathname === '/api/teaching/teacher/shares' && method === 'GET') {
+      sendJson(res, 200, { shares: teachingStore.listTeacherReceivedShares(principal) });
+      return true;
+    }
+
+    const shareDetailMatch = /^\/api\/teaching\/student-shares\/([^/]+)$/.exec(pathname);
+    if (shareDetailMatch && method === 'GET') {
+      sendJson(res, 200, teachingStore.getStudentShareDetail(principal, decodeURIComponent(shareDetailMatch[1]!)));
+      return true;
+    }
+
+    const shareCommentMatch = /^\/api\/teaching\/student-shares\/([^/]+)\/comments$/.exec(pathname);
+    if (shareCommentMatch && method === 'POST') {
+      const body = await readJsonBody(req);
+      const comment = teachingStore.addShareComment(
+        principal,
+        decodeURIComponent(shareCommentMatch[1]!),
+        String(body.content ?? ''),
+      );
+      sendJson(res, 201, { comment });
+      return true;
+    }
+
+    sendJson(res, 404, { error: 'Unknown teaching API endpoint' });
+    return true;
+  } catch (error) {
+    if (error instanceof TeachingError) {
+      sendJson(res, error.status, { error: error.message, ...(error.details ? { details: error.details } : {}) });
+      return true;
+    }
+    sendJson(res, 500, { error: error instanceof Error ? error.message : 'Internal Server Error' });
+    return true;
+  }
+}

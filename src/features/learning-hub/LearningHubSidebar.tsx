@@ -104,6 +104,29 @@ import { SidebarContentArea } from './sidebar/SidebarContentArea';
 import { SidebarContextMenu } from './sidebar/SidebarContextMenu';
 import { AttachImportProgressBanner } from './sidebar/AttachImportProgressBanner';
 import { useLearningHubSidebarController } from './useLearningHubSidebarController';
+import {
+  SharedCategoryTabs,
+  SharedResourceListPanel,
+  type ResourceCategoryKey,
+} from '@/features/workspace-teaching/SharedCategoryTabs';
+import type { ShareableResourceType } from '@/features/workspace-teaching/api';
+
+function mapQuickAccessToShareableType(qa: QuickAccessType | null | undefined): ShareableResourceType | undefined {
+  switch (qa) {
+    case 'exams':
+      return 'exam';
+    case 'notes':
+      return 'note';
+    case 'mindmaps':
+      return 'mindmap';
+    case 'translations':
+      return 'translation';
+    case 'textbooks':
+      return 'file';
+    default:
+      return undefined;
+  }
+}
 
 
 export function LearningHubSidebar(props: LearningHubSidebarProps) {
@@ -153,6 +176,9 @@ export function LearningHubSidebar(props: LearningHubSidebarProps) {
     },
     isSmallScreen && commandEventsEnabled,
   );
+
+  const [resourceCategory, setResourceCategory] = useState<ResourceCategoryKey>('mine');
+  const currentShareableType = mapQuickAccessToShareableType(currentQuickAccessType);
 
   return (
     <div
@@ -279,6 +305,44 @@ export function LearningHubSidebar(props: LearningHubSidebarProps) {
         {/* ★ 2026-01-15: 向量化状态视图 */}
         {/* ★ 2026-01-19: VFS 记忆管理视图 */}
         {/* ★ 2026-01-31: 桌面视图 */}
+        {/* Unified 4-Section Resource Category Bar (我的 / 班级共享含同科 / 学校共享 / 同科教师共享) */}
+        {mode !== 'canvas' &&
+          !isCollapsed &&
+          effectivePath.viewKind !== 'indexStatus' &&
+          effectivePath.viewKind !== 'memory' &&
+          effectivePath.viewKind !== 'desktop' &&
+          !isTrashView && (
+            <div className="shrink-0 border-b border-border/50 px-2.5 py-1.5">
+              <SharedCategoryTabs
+                resourceType={currentShareableType}
+                value={resourceCategory}
+                onChange={setResourceCategory}
+              />
+            </div>
+          )}
+
+        {resourceCategory !== 'mine' ? (
+          <div className="flex-1 min-h-0 overflow-y-auto p-3">
+            <SharedResourceListPanel
+              resourceType={currentShareableType}
+              category={resourceCategory}
+              onOpenResource={(share) => {
+                const rawType = String(share.resourceMeta?.resourceType ?? share.resourceType);
+                const mappedType =
+                  rawType === 'exam_sheet' ? 'exam' : rawType === 'media' || rawType === 'deck' || rawType === 'rubric' ? 'file' : rawType;
+                onOpenApp?.({
+                  id: share.resourceId,
+                  title: share.resourceTitle || share.resourceId,
+                  type: mappedType as ResourceListItem['type'],
+                  previewType: mappedType === 'exam' ? 'exam' : mappedType === 'mindmap' ? 'mindmap' : mappedType === 'note' ? 'markdown' : 'none',
+                  path: typeof share.resourceMeta?.dstuPath === 'string' ? share.resourceMeta.dstuPath : `/${share.resourceId}`,
+                  createdAt: Date.parse(share.createdAt) || Date.now(),
+                  updatedAt: Date.parse(share.createdAt) || Date.now(),
+                });
+              }}
+            />
+          </div>
+        ) : (
         <SidebarContentArea
           t={t}
           effectivePath={effectivePath}
@@ -342,6 +406,7 @@ export function LearningHubSidebar(props: LearningHubSidebarProps) {
           handleRestoreItem={handleRestoreItem}
           handlePermanentDeleteItem={(id, itemType) => { void executePermanentDelete(id, itemType); }}
         />
+        )}
       
         {creatingLearningNote && (
           <CreateLearningNoteDialog

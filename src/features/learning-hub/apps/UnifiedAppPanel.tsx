@@ -24,6 +24,29 @@ import type { ContentSaveState } from '@/features/workbench/apps/content/content
 import type { NoteBreadcrumbItem } from '@/features/notes/components/NotesEditorHeader';
 import { DsButton } from '@/components/ui/DsButton';
 import { AppContentErrorBoundary } from './AppContentErrorBoundary';
+import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
+import { workbenchBus } from '@/features/workbench/core/workbenchBus';
+import { ResourceShareDialog } from '@/features/workspace-teaching/ResourceShareDialog';
+import type { ShareableResourceType } from '@/features/workspace-teaching/api';
+
+function mapResourceTypeToShareable(rt: ResourceType): ShareableResourceType | null {
+  switch (rt) {
+    case 'exam':
+      return 'exam';
+    case 'note':
+      return 'note';
+    case 'mindmap':
+      return 'mindmap';
+    case 'translation':
+      return 'translation';
+    case 'textbook':
+    case 'file':
+    case 'image':
+      return 'file';
+    default:
+      return null;
+  }
+}
 
 // 🔧 修复：NoteContentView 不使用懒加载（避免 Suspense 导致 Crepe 初始化卡住）
 import NoteContentView from './views/NoteContentView';
@@ -211,6 +234,8 @@ export const UnifiedAppPanel: React.FC<UnifiedAppPanelProps> = ({
   // 状态
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const principal = useWorkspaceAuthStore((s) => s.principal);
+  const [shareDialogOpen, setShareDialogOpen] = useState(false);
   const [node, setNode] = useState<DstuNode | null>(null);
   const [localReloadNonce, setLocalReloadNonce] = useState(0);
 
@@ -376,6 +401,26 @@ export const UnifiedAppPanel: React.FC<UnifiedAppPanelProps> = ({
     return <ContentView {...commonProps} />;
   }, [node, commonProps, resolvedType, isActive, focusOnActive, hostWindowId, handleTitleChange, handleSaveStateChange, t]);
 
+  const shareableType = mapResourceTypeToShareable(resolvedType);
+  const canShareCurrentResource = useMemo(() => {
+    if (!principal || !shareableType || readOnly) return false;
+    return principal.scopes.some(
+      (s) =>
+        s === 'resource:share:class' ||
+        s === 'resource:share:subject_grade' ||
+        s === 'resource:share:school' ||
+        s === 'resource:share:teacher' ||
+        s === 'qbank:item:share:class' ||
+        s === 'qbank:item:share:subject_grade' ||
+        s === 'qbank:item:share:school' ||
+        s === 'qbank:item:share:teacher',
+    );
+  }, [principal, shareableType, readOnly]);
+  const canAssignCurrentExam = useMemo(() => {
+    if (!principal || resolvedType !== 'exam' || readOnly) return false;
+    return principal.scopes.includes('assignment:manage:own');
+  }, [principal, resolvedType, readOnly]);
+
   // 加载状态（spinner 延迟显示，快速加载不闪烁）
   if (isLoading) {
     return (
@@ -418,17 +463,60 @@ export const UnifiedAppPanel: React.FC<UnifiedAppPanelProps> = ({
 
   return (
     <div className={cn('flex flex-col h-full min-h-0 overflow-hidden bg-background', className)}>
-      <Suspense fallback={<PanelLoading label={t('common:loading')} />}>
-        {/* resetKey：切换到其他资源/类型时自动清除上一个视图的崩溃状态；
-            onClose：移动端崩溃兜底页的返回出路（关闭当前标签页） */}
-        <AppContentErrorBoundary
-          resourceType={resolvedType}
-          resetKey={`${node.id}:${resolvedType}`}
-          onClose={hasOnClose ? handleClose : undefined}
-        >
-          {contentView}
-        </AppContentErrorBoundary>
-      </Suspense>
+      {(canShareCurrentResource || canAssignCurrentExam) && shareableType && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-3 py-1.5 text-xs">
+          <span className="truncate font-medium text-muted-foreground">{node.name}</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {canShareCurrentResource && (
+              <button
+                type="button"
+                onClick={() => setShareDialogOpen(true)}
+                className="rounded-md border border-border bg-background px-2.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-muted"
+              >
+                共享范围
+              </button>
+            )}
+            {canAssignCurrentExam && (
+              <button
+                type="button"
+                onClick={() =>
+                  void workbenchBus.launch({
+                    typeId: 'teacher-qbank',
+                    payload: { assignExamId: node.id, assignExamName: node.name },
+                    reason: 'api',
+                  })
+                }
+                className="rounded-md bg-primary px-2.5 py-0.5 text-[11px] font-medium text-primary-foreground hover:opacity-90"
+              >
+                布置为作业
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      <div className="flex-1 min-h-0 overflow-hidden">
+        <Suspense fallback={<PanelLoading label={t('common:loading')} />}>
+          {/* resetKey：切换到其他资源/类型时自动清除上一个视图的崩溃状态；
+              onClose：移动端崩溃兜底页的返回出路（关闭当前标签页） */}
+          <AppContentErrorBoundary
+            resourceType={resolvedType}
+            resetKey={`${node.id}:${resolvedType}`}
+            onClose={hasOnClose ? handleClose : undefined}
+          >
+            {contentView}
+          </AppContentErrorBoundary>
+        </Suspense>
+      </div>
+      {shareableType && (
+        <ResourceShareDialog
+          open={shareDialogOpen}
+          onClose={() => setShareDialogOpen(false)}
+          resourceType={shareableType}
+          resourceId={node.id}
+          resourceTitle={node.name}
+          resourceMeta={{ dstuPath: node.path, resourceType: resolvedType }}
+        />
+      )}
     </div>
   );
 };

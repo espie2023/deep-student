@@ -21,6 +21,7 @@ import type { AutomationListen } from './automationSettingsApi';
 import { useSlot } from '@/ui-kernel/react';
 import type { SettingsSection, SettingsSectionPropsFactories } from '@/ui-kernel/contracts/settings';
 import { settingsNavigation } from '@/ui-plugins/official/settings/navigation';
+import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
 import { mergeDataGovernanceSearchEntries } from './useSettingsNavigation';
 import { SettingsMobileNavigation } from './SettingsMobileNavigation';
 import { useSettingsShellStore } from '@/stores/settingsShellStore';
@@ -131,14 +132,29 @@ export const Settings: React.FC<SettingsComponentProps> = ({
   const [mcpStatusInfo, setMcpStatusInfo] = useState<McpStatusInfo | null>(null);
   const isMcpLoading = activeTab === 'mcp' && loading;
 
+  const principal = useWorkspaceAuthStore((state) => state.principal);
+  const activeMode = useWorkspaceAuthStore((state) => state.activeMode);
   const { sidebarCategories, sidebarNavItems, settingsSearchIndex } = useMemo(() => {
     const nav = settingsNavigation(sectionEntries, navigationT, { isMobile });
+    const hasDataGovernance = nav.sidebarNavItems.some((item) => item.value === 'data-governance');
     return {
       ...nav,
-      settingsSearchIndex: mergeDataGovernanceSearchEntries(nav.settingsSearchIndex, navigationT),
+      settingsSearchIndex: hasDataGovernance
+        ? mergeDataGovernanceSearchEntries(nav.settingsSearchIndex, navigationT)
+        : nav.settingsSearchIndex,
     };
-  }, [sectionEntries, navigationT, isMobile]);
-  const activeSectionEntry = sectionEntries.find((entry) => entry.key === activeTab);
+  }, [sectionEntries, navigationT, isMobile, principal, activeMode]);
+
+  const isActiveTabVisible = sidebarNavItems.some((item) => item.value === activeTab);
+  useEffect(() => {
+    if (sidebarNavItems.length > 0 && !isActiveTabVisible) {
+      setActiveTab(sidebarNavItems[0]!.value);
+    }
+  }, [sidebarNavItems, isActiveTabVisible, setActiveTab]);
+
+  const activeSectionEntry = isActiveTabVisible
+    ? sectionEntries.find((entry) => entry.key === activeTab)
+    : sectionEntries.find((entry) => entry.key === sidebarNavItems[0]?.value);
   // Keep legacy section IDs as the single navigation source of truth.
   const activeCategory = sidebarCategories.find((category) => category.items.some((item) => item.value === activeTab));
   const settingsNavigationId = useId();

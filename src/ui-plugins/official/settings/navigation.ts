@@ -3,15 +3,39 @@ import type { SettingsSection, SettingsVisibilityContext } from '@/ui-kernel/con
 import type { SlotEntry } from '@/ui-kernel/slots';
 import { settingsIcon } from './isolation';
 import type { SettingsSearchIndexItem, SettingsSidebarCategory, SettingsSidebarNavItem } from '@/features/settings/components/useSettingsNavigation';
+import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
+
+/** Settings tabs reserved for campus administrators (`ai:quota:manage` / `admin:user:manage`). */
+const ADMIN_ONLY_SETTINGS_SECTIONS = new Set([
+  'apis',
+  'models',
+  'search',
+  'plugins',
+  'plugin-manager',
+  'mcp',
+  'data-governance',
+  'statistics',
+  'automation',
+  'document-processing',
+]);
 
 /** Derive the legacy navigation shapes from slot entries; no section list lives here. */
 export function settingsNavigation(slotEntries: readonly SlotEntry<SettingsSection>[], t: TFunction, context: SettingsVisibilityContext) {
+  const { principal, activeMode } = useWorkspaceAuthStore.getState();
+  const canManageLlmAndSystem =
+    !principal ||
+    ((principal.scopes.includes('ai:quota:manage') || principal.scopes.includes('admin:user:manage')) &&
+      activeMode !== 'teacher' &&
+      activeMode !== 'student');
+
   // `plugin-manager` absorbs the legacy WeChat channel page. Keeping the `plugins` definition intact
   // preserves `dstu.ui.settings` goldens, but when the manager is mounted the sidebar must show one
   // unified entry only. The id is a literal to keep the settings chunk free of plugin-manager code.
   const hasPluginManager = slotEntries.some((entry) => entry.value.id === 'plugin-manager');
   const visibleEntries = slotEntries.filter(({ value: section }) =>
-    !(hasPluginManager && section.id === 'plugins') && section.navigation && (section.visible?.(context) ?? true))
+    !(hasPluginManager && section.id === 'plugins') &&
+    (canManageLlmAndSystem || !ADMIN_ONLY_SETTINGS_SECTIONS.has(section.id)) &&
+    section.navigation && (section.visible?.(context) ?? true))
     .sort((a, b) => a.value.navigation!.order - b.value.navigation!.order);
   const visible = visibleEntries.map((entry) => entry.value);
   const sidebarNavGroups: SettingsSidebarNavItem[][] = [];
@@ -31,12 +55,14 @@ export function settingsNavigation(slotEntries: readonly SlotEntry<SettingsSecti
   const categories = [...new Map(visibleEntries.filter((entry) => entry.value.navigation!.category)
     .map((entry) => [entry.value.navigation!.category!.id, { category: entry.value.navigation!.category!, entry }])).values()]
     .sort((a, b) => a.category.order - b.category.order);
-  const sidebarCategories: SettingsSidebarCategory[] = categories.map(({ category, entry }) => ({
-    value: category.id, label: t(category.titleKey), icon: settingsIcon(category.icon, entry),
-    items: visible.filter((section) => section.navigation!.category?.id === category.id)
-      .sort((a, b) => a.navigation!.categoryOrder - b.navigation!.categoryOrder)
-      .map((section) => itemById.get(section.id)!),
-  }));
+  const sidebarCategories: SettingsSidebarCategory[] = categories
+    .map(({ category, entry }) => ({
+      value: category.id, label: t(category.titleKey), icon: settingsIcon(category.icon, entry),
+      items: visible.filter((section) => section.navigation!.category?.id === category.id)
+        .sort((a, b) => a.navigation!.categoryOrder - b.navigation!.categoryOrder)
+        .map((section) => itemById.get(section.id)!),
+    }))
+    .filter((category) => category.items.length > 0);
   const categoryByTab = new Map(sidebarCategories.flatMap((category) =>
     category.items.map((item) => [item.value, category.label] as const)));
   const sectionEntries = sidebarNavItems.map((item) => ({
