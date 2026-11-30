@@ -1132,6 +1132,7 @@ export function installPwaSupport(options: { onFilesOpened?: (paths: string[]) =
 }
 
 export interface BootstrappedWebClient {
+  readonly authReady: Promise<void>;
   readonly connected: Promise<void>;
 }
 
@@ -1254,7 +1255,8 @@ export function bootstrapWebClient(): BootstrappedWebClient {
     payload: string | ArrayBuffer;
     invoke?: InFlightInvoke;
     read?: InFlightRead;
-    enqueuedAt: number;
+    /** 鉴权完成前保持 `null`，避免用户停留在登录页期间就触发 15s 发送超时。 */
+    enqueuedAt: number | null;
     timeoutId?: ReturnType<typeof setTimeout>;
   }
 
@@ -1271,6 +1273,16 @@ export function bootstrapWebClient(): BootstrappedWebClient {
   // 服务端会 401 拒升级，而 socket error 会把离线闸门盖在令牌表单上。
   let authenticationReady = false;
   const outboundQueue: OutboundQueueItem[] = [];
+  let resolveAuthReady!: () => void;
+  const authReady = new Promise<void>((resolve) => {
+    resolveAuthReady = resolve;
+  });
+  Object.defineProperty(window, '__DS_WEBUI_AUTH_READY__', {
+    value: authReady,
+    configurable: true,
+    enumerable: false,
+    writable: true,
+  });
   let resolveInitialConnect!: () => void;
   const connected = new Promise<void>((resolve) => {
     resolveInitialConnect = resolve;
@@ -1316,6 +1328,37 @@ export function bootstrapWebClient(): BootstrappedWebClient {
     }
   };
 
+  const armOutboundItemTimeout = (item: OutboundQueueItem): void => {
+    if ((!item.invoke && !item.read) || item.timeoutId !== undefined) return;
+    item.enqueuedAt = Date.now();
+    item.timeoutId = setTimeout(() => {
+      item.timeoutId = undefined;
+      const idx = outboundQueue.indexOf(item);
+      if (idx >= 0) {
+        outboundQueue.splice(idx, 1);
+        rejectQueuedItem(item, '连接超时，请求未能发送，请重试');
+      }
+    }, OUTBOUND_QUEUE_TIMEOUT_MS);
+  };
+
+  const armPendingOutboundTimeouts = (): void => {
+    for (const item of outboundQueue) {
+      if (item.enqueuedAt === null) {
+        armOutboundItemTimeout(item);
+      }
+    }
+  };
+
+  const pauseOutboundTimeoutsForAuth = (): void => {
+    for (const item of outboundQueue) {
+      if (item.timeoutId !== undefined) {
+        clearTimeout(item.timeoutId);
+        item.timeoutId = undefined;
+      }
+      item.enqueuedAt = null;
+    }
+  };
+
   const sendRawToServer = (frame: string | Uint8Array, invoke?: InFlightInvoke, read?: InFlightRead) => {
     const payload = toWsPayload(frame);
     if (ws && wsOpen && ws.readyState === WebSocket.OPEN) {
@@ -1331,19 +1374,12 @@ export function bootstrapWebClient(): BootstrappedWebClient {
         payload,
         invoke,
         read,
-        enqueuedAt: Date.now(),
+        enqueuedAt: null,
       };
-      if (invoke || read) {
-        item.timeoutId = setTimeout(() => {
-          item.timeoutId = undefined;
-          const idx = outboundQueue.indexOf(item);
-          if (idx >= 0) {
-            outboundQueue.splice(idx, 1);
-            rejectQueuedItem(item, '连接超时，请求未能发送，请重试');
-          }
-        }, OUTBOUND_QUEUE_TIMEOUT_MS);
-      }
       outboundQueue.push(item);
+      if (authenticationReady) {
+        armOutboundItemTimeout(item);
+      }
     }
   };
 
@@ -1435,8 +1471,10 @@ export function bootstrapWebClient(): BootstrappedWebClient {
         // The offline gate sits above the token form; leave login reachable.
         hideOfflineBootOverlay();
         authenticationReady = false;
+        pauseOutboundTimeoutsForAuth();
         await ensureAuthenticated();
         authenticationReady = true;
+        armPendingOutboundTimeouts();
         triggerImmediateReconnect();
       }
     } catch (error) {
@@ -1534,7 +1572,7 @@ export function bootstrapWebClient(): BootstrappedWebClient {
           clearTimeout(next.timeoutId);
           next.timeoutId = undefined;
         }
-        if ((next.invoke || next.read) && now - next.enqueuedAt > OUTBOUND_QUEUE_TIMEOUT_MS) {
+        if ((next.invoke || next.read) && next.enqueuedAt !== null && now - next.enqueuedAt > OUTBOUND_QUEUE_TIMEOUT_MS) {
           rejectQueuedItem(next, '连接超时，请求未能发送，请重试');
           continue;
         }
@@ -2379,6 +2417,8 @@ export function bootstrapWebClient(): BootstrappedWebClient {
 
   void ensureAuthenticated().then(() => {
     authenticationReady = true;
+    resolveAuthReady();
+    armPendingOutboundTimeouts();
     connectWebSocket();
   });
   installPwaSupport({
@@ -2388,6 +2428,7 @@ export function bootstrapWebClient(): BootstrappedWebClient {
   });
 
   return {
+    authReady,
     connected,
   };
 }

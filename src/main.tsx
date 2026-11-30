@@ -526,89 +526,97 @@ if (IS_POMODORO_MINI_WINDOW) {
   // 已在 RecoveryShell / ComponentRecoveryShell 里，不该出现在正常启动链路上。
   root.render(<BootShell />);
 
-  // 预检与维护状态互不依赖：并发发起，总时长取 max 而非 sum（此前串行，慢设备上
-  // 白等第二个 IPC 的时间直接加在首帧之前）。维护状态的 catch 兜底保持不变。
-  const maintenanceStatusPromise = withTimeout(
-    getMaintenanceStatus(),
-    MAINTENANCE_STATUS_TIMEOUT_MS,
-    'Maintenance status',
-  ).catch((error) => ({
-    // 诚实兜底：维护状态不可用时不伪装成 vfs 核心组件 blocked（旧实现会把
-    // 瞬态 IPC 失败误导成「vfs 数据损坏」恢复屏），而是如实标记来源组件。
-    is_in_maintenance_mode: false,
-    blocked_components: [],
-    component_health: {
-      components: [{
-        component: 'maintenance_status',
-        status: 'blocked' as const,
-        reason: `Maintenance status unavailable: ${String(error)}`,
-        dependency: null,
-      }],
-    },
-    component_issues: [],
-  }));
+  // WebUI 未登录时用户可能长时间停留在账号密码登录页，此时 WS 尚未建立；
+  // 必须等鉴权闸门通过后再启动预检与维护状态查询，否则会在登录期间提前触发
+  // outboundQueue(15s) / maintenance_status(30s) 超时并误报「部分数据库升级未能安全完成」。
+  const webUiAuthReady: Promise<void> =
+    (window as { __DS_WEBUI_AUTH_READY__?: Promise<void> }).__DS_WEBUI_AUTH_READY__ ?? Promise.resolve();
 
-  void getStartupRecoveryStatusWithTimeout()
-    .then(async (status) => {
-      if (status.recovery_required) {
-        root.render(recoveryTree(status));
-        return;
-      }
-
-      const maintenanceStatus = await maintenanceStatusPromise;
-      const componentHealth = maintenanceStatus.component_health?.components ?? [];
-      useSystemStatusStore.getState().setComponentHealth(componentHealth);
-      const coreRecoveryRequired = componentHealth.some(
-        (component) =>
-          component.status === 'blocked'
-          && (component.component === 'vfs'
-            || component.component === 'mistakes'
-            || component.component === 'maintenance_status'),
-      );
-      if (coreRecoveryRequired) {
-        root.render(
-          <ErrorBoundary name="ComponentRecoveryShell" fallback={(error, componentStack) => <TopLevelFallback error={error} componentStack={componentStack} />}>
-            <ComponentRecoveryShell components={componentHealth} />
-          </ErrorBoundary>,
-        );
-        return;
-      }
-
-      const kernel = await getUiKernel();
-      if ((import.meta as any).env?.MODE === 'production' || enableDevStrictMode) {
-        root.render(<React.StrictMode>{appTree(kernel)}</React.StrictMode>);
-      } else {
-        root.render(appTree(kernel));
-      }
-      startNormalFrontendRuntime();
-    })
-    .catch(async (error) => {
-      // 纯 Web 预览没有 Tauri IPC，可继续渲染；桌面端不能把预检故障误判为安全启动，
-      // 因为恢复专用后端不会创建普通 AppState。
-      if ((window as any).__TAURI_INTERNALS__) {
-        const unavailable = [{
-          component: 'startup_preflight',
+  void webUiAuthReady.then(() => {
+    // 预检与维护状态互不依赖：并发发起，总时长取 max 而非 sum（此前串行，慢设备上
+    // 白等第二个 IPC 的时间直接加在首帧之前）。维护状态的 catch 兜底保持不变。
+    const maintenanceStatusPromise = withTimeout(
+      getMaintenanceStatus(),
+      MAINTENANCE_STATUS_TIMEOUT_MS,
+      'Maintenance status',
+    ).catch((error) => ({
+      // 诚实兜底：维护状态不可用时不伪装成 vfs 核心组件 blocked（旧实现会把
+      // 瞬态 IPC 失败误导成「vfs 数据损坏」恢复屏），而是如实标记来源组件。
+      is_in_maintenance_mode: false,
+      blocked_components: [],
+      component_health: {
+        components: [{
+          component: 'maintenance_status',
           status: 'blocked' as const,
-          reason: `Startup recovery preflight unavailable: ${String(error)}`,
+          reason: `Maintenance status unavailable: ${String(error)}`,
           dependency: null,
-        }];
-        useSystemStatusStore.getState().setComponentHealth(unavailable);
-        root.render(
-          <ErrorBoundary name="StartupPreflightFailure" fallback={(renderError, componentStack) => <TopLevelFallback error={renderError} componentStack={componentStack} />}>
-            <ComponentRecoveryShell components={unavailable} />
-          </ErrorBoundary>,
+        }],
+      },
+      component_issues: [],
+    }));
+
+    void getStartupRecoveryStatusWithTimeout()
+      .then(async (status) => {
+        if (status.recovery_required) {
+          root.render(recoveryTree(status));
+          return;
+        }
+
+        const maintenanceStatus = await maintenanceStatusPromise;
+        const componentHealth = maintenanceStatus.component_health?.components ?? [];
+        useSystemStatusStore.getState().setComponentHealth(componentHealth);
+        const coreRecoveryRequired = componentHealth.some(
+          (component) =>
+            component.status === 'blocked'
+            && (component.component === 'vfs'
+              || component.component === 'mistakes'
+              || component.component === 'maintenance_status'),
         );
-        return;
-      }
-      const kernel = await getUiKernel();
-      console.warn('[main] Tauri startup preflight unavailable in web preview.', error);
-      if ((import.meta as any).env?.MODE === 'production' || enableDevStrictMode) {
-        root.render(<React.StrictMode>{appTree(kernel)}</React.StrictMode>);
-      } else {
-        root.render(appTree(kernel));
-      }
-      startNormalFrontendRuntime();
-    });
+        if (coreRecoveryRequired) {
+          root.render(
+            <ErrorBoundary name="ComponentRecoveryShell" fallback={(error, componentStack) => <TopLevelFallback error={error} componentStack={componentStack} />}>
+              <ComponentRecoveryShell components={componentHealth} />
+            </ErrorBoundary>,
+          );
+          return;
+        }
+
+        const kernel = await getUiKernel();
+        if ((import.meta as any).env?.MODE === 'production' || enableDevStrictMode) {
+          root.render(<React.StrictMode>{appTree(kernel)}</React.StrictMode>);
+        } else {
+          root.render(appTree(kernel));
+        }
+        startNormalFrontendRuntime();
+      })
+      .catch(async (error) => {
+        // 纯 Web 预览没有 Tauri IPC，可继续渲染；桌面端不能把预检故障误判为安全启动，
+        // 因为恢复专用后端不会创建普通 AppState。
+        if ((window as any).__TAURI_INTERNALS__) {
+          const unavailable = [{
+            component: 'startup_preflight',
+            status: 'blocked' as const,
+            reason: `Startup recovery preflight unavailable: ${String(error)}`,
+            dependency: null,
+          }];
+          useSystemStatusStore.getState().setComponentHealth(unavailable);
+          root.render(
+            <ErrorBoundary name="StartupPreflightFailure" fallback={(renderError, componentStack) => <TopLevelFallback error={renderError} componentStack={componentStack} />}>
+              <ComponentRecoveryShell components={unavailable} />
+            </ErrorBoundary>,
+          );
+          return;
+        }
+        const kernel = await getUiKernel();
+        console.warn('[main] Tauri startup preflight unavailable in web preview.', error);
+        if ((import.meta as any).env?.MODE === 'production' || enableDevStrictMode) {
+          root.render(<React.StrictMode>{appTree(kernel)}</React.StrictMode>);
+        } else {
+          root.render(appTree(kernel));
+        }
+        startNormalFrontendRuntime();
+      });
+  });
   }
 }
 
