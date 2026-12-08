@@ -130,6 +130,39 @@ describe('import_question_bank_stream (host.invoke)', () => {
     }
   });
 
+  it('主模型返回数组型 answer（多选/多问）时自动归一化为字符串并生成草稿', async () => {
+    const f = await fixture({
+      reply: async () => JSON.stringify({
+        schema_version: 2, mode: 'extract', materials: [], groups: [], unmatched_answers: [], issues: [],
+        coverage: [{ source_id: 's1', page: null, status: 'processed' }],
+        questions: [
+          {
+            local_id: 'q1', group_id: null, original_label: '34', section_path: [], content: '多选题',
+            question_type: 'multiple_choice',
+            options: [{ key: 'A', content: '1' }, { key: 'B', content: '2' }, { key: 'C', content: '3' }, { key: 'D', content: '4' }],
+            answer: ['B', 'C', 'D'], answer_origin: 'source', explanation: null, structured_data: null,
+            difficulty: 'medium', tags: [], source_refs: [{ source_id: 's1', page: null }],
+            answer_source_refs: [{ source_id: 's1', page: null }], figures: [],
+          },
+          {
+            local_id: 'q2', group_id: null, original_label: '35', section_path: [], content: '两问大题',
+            question_type: 'short_answer', options: null, answer: ['(1) 10', '(2) 20'], answer_origin: 'source',
+            explanation: null, structured_data: null, difficulty: 'medium', tags: [],
+            source_refs: [{ source_id: 's1', page: null }], answer_source_refs: [{ source_id: 's1', page: null }], figures: [],
+          },
+        ],
+      }),
+    });
+    try {
+      const response = await f.host.invoke<QuestionImportDraftResponse>('import_question_bank_stream',
+        { request: { content: b64('34. 多选\n35. 两问'), format: 'txt', name: '多选多问卷' } });
+      const draft = response.draft_document as QuestionDocument;
+      expect(draft.questions.map(q => q.answer)).toEqual(['BCD', '(1) 10\n(2) 20']);
+    } finally {
+      await f.dispose();
+    }
+  });
+
   it('完整来源分支（txt）：一次主请求，草稿 ready，元数据为整份来源路由', async () => {
     const f = await fixture();
     try {

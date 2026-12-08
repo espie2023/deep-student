@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CommandError } from '../../../kernel/api.ts';
 import type { DraftQuestion, QuestionDocument } from '../api.ts';
-import { documentNeedsReview, validateDocument } from '../src/document.ts';
+import { documentNeedsReview, normalizeQuestionAnswers, validateDocument } from '../src/document.ts';
 import { valueFromStr } from '../src/raw-json-number.ts';
 
 function document(): QuestionDocument {
@@ -70,5 +70,29 @@ describe('qbank_document.rs', () => {
     // arbitrary_precision `as_f64` 过滤非有限值：tolerance 1e400 读作 None，`is_some_and(..)` 为 false，不拒绝。
     question.structured_data = value('{"answer_value":3.14,"tolerance":1e400}');
     expect(() => validateDocument(d)).not.toThrow();
+  });
+
+  it('normalizeQuestionAnswers normalizes array/boolean answers to contract string or null', () => {
+    const raw = {
+      questions: [
+        { question_type: 'multiple_choice', answer: ['B', 'C', 'D'] },
+        { question_type: 'indefinite_choice', answer: ['A1', 'B2'] },
+        { question_type: 'fill_blank', answer: ['甲', '乙'] },
+        { question_type: 'short_answer', answer: ['(1) 10', '(2) 20'] },
+        { question_type: 'short_answer', answer: ['  ', ''] },
+        { question_type: 'true_false', answer: true },
+        { question_type: 'short_answer', answer: [{ bad: 1 }] },
+      ],
+    };
+    normalizeQuestionAnswers(raw as never);
+    expect(raw.questions.map(q => q.answer)).toEqual([
+      'BCD',
+      'A1,B2',
+      '甲||乙',
+      '(1) 10\n(2) 20',
+      null,
+      'true',
+      [{ bad: 1 }],
+    ]);
   });
 });

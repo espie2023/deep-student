@@ -60,6 +60,22 @@ describe('run_qbank_generation_with_config', () => {
     expect(response!.used_reference_count).toBe(1);
   });
 
+  it('normalizes array answer in generate mode and marks answer_origin=generated', async () => {
+    const mcQuestion = {
+      ...question,
+      question_type: 'multiple_choice',
+      options: [{ key: 'A', content: '1' }, { key: 'B', content: '2' }, { key: 'C', content: '3' }],
+      answer: ['A', 'C'],
+    };
+    const { ports: p, saved } = ports(async () => JSON.stringify({
+      schema_version: 2, mode: 'generate', questions: [mcQuestion],
+      coverage: [{ source_id: 'r1_s1', page: null, status: 'processed' }],
+    }));
+    await runQbankGeneration(request, p, null);
+    expect(saved[0]!.questions[0]!.answer).toBe('AC');
+    expect(saved[0]!.questions[0]!.answer_origin).toBe('generated');
+  });
+
   it('rejects a question count different from the request', async () => {
     const { ports: p } = ports(async () => JSON.stringify({
       questions: [question, { ...question, local_id: 'q2' }],

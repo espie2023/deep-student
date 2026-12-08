@@ -903,7 +903,7 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
     } finally {
       setIsConfirming(false);
     }
-  }, [pendingDetail, onUploadSuccess, excludedCardIds, isConfirming, importIncomplete, reviewAcknowledged, t]);
+  }, [pendingDetail, onUploadSuccess, excludedCardIds, draftTagOverrides, isConfirming, importIncomplete, reviewAcknowledged, t]);
 
   // 判断文件类型
   const categorizeFile = useCallback((file: File): FileCategory | null => {

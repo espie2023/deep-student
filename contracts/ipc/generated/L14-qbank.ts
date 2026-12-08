@@ -1721,6 +1721,7 @@ export interface Commands {
       jobId: string;
       selectedLocalIds: string[];
       expectedVersion: number;
+      tagOverrides?: { [key: string]: string[] } | null;
     };
     result: AuthoringCommitReceipt;
     error: Shared.AppError;

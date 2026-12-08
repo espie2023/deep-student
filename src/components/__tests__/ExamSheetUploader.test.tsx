@@ -168,7 +168,12 @@ describe('ExamSheetUploader (streamlined layout)', () => {
       fireEvent.click(screen.getByText('exam_sheet:uploader.view_questions_filtered:1'));
     });
 
-    expect(mocks.invoke).toHaveBeenCalledWith('qbank_commit_authoring_draft', { jobId: 'job_1', selectedLocalIds: ['new-1'], expectedVersion: 3 });
+    expect(mocks.invoke).toHaveBeenCalledWith('qbank_commit_authoring_draft', {
+      jobId: 'job_1',
+      selectedLocalIds: ['new-1'],
+      expectedVersion: 3,
+      tagOverrides: { 'new-1': [], 'new-2': [] },
+    });
     expect(mocks.updateExamSheetCards).not.toHaveBeenCalled();
     expect(onUploadSuccess).toHaveBeenCalledTimes(1);
   });
@@ -213,5 +218,43 @@ describe('ExamSheetUploader (streamlined layout)', () => {
     selectFiles([new File(['img1'], 'page1.png', { type: 'image/png' })]);
     expect(await screen.findByTestId('exam-uploader-add-more')).toBeInTheDocument();
     expect(screen.getByTestId('exam-uploader-take-more-photo')).toBeInTheDocument();
+  });
+
+  it('includes toggled review tag overrides (e.g. 待校对) when committing the draft', async () => {
+    const onUploadSuccess = vi.fn();
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'import_question_bank_stream') {
+        return {
+          ...detailWith([]),
+          draft_job_id: 'job_1',
+          draft_version: 2,
+          draft_document: { questions: [{ local_id: 'q1', content: 'draft question', tags: [] }] },
+        };
+      }
+      if (cmd === 'qbank_commit_authoring_draft') {
+        return { committed: true, exam_id: 'exam_1', partial: false, needs_review: false };
+      }
+      return true;
+    });
+    render(<ExamSheetUploader sessionId="exam_1" onUploadSuccess={onUploadSuccess} />);
+    selectFiles([docx()]);
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId('exam-uploader-start'));
+    });
+
+    const proofreadBtn = await screen.findByRole('button', { name: '待校对' });
+    fireEvent.click(proofreadBtn);
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('exam_sheet:uploader.confirm_import'));
+    });
+
+    expect(mocks.invoke).toHaveBeenCalledWith('qbank_commit_authoring_draft', {
+      jobId: 'job_1',
+      selectedLocalIds: ['q1'],
+      expectedVersion: 2,
+      tagOverrides: { q1: ['待校对'] },
+    });
+    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,7 +1,43 @@
 import { AppError, CommandError } from '../../../platform/errors/api.ts';
+import type { JsonValue } from '../../../platform/errors/api.ts';
 import type { DraftQuestion, QuestionDocument, SourceRef } from '../api.ts';
 import { validateSmiles } from './generation-validation.ts';
 import { jsonValueAsF64 } from './raw-json-number.ts';
+
+const CHOICE_TYPES = new Set(['single_choice', 'multiple_choice', 'indefinite_choice']);
+
+/**
+ * 将模型偶发输出的数组/布尔型 `answer` 归一化为契约要求的 `string | null`，
+ * 避免强类型解码因多选/多问数组整份拒收。
+ */
+export function normalizeQuestionAnswers(raw: JsonValue): void {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const questions = raw.questions;
+  if (!Array.isArray(questions)) return;
+  for (const item of questions) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+    const question = item as { [key: string]: JsonValue };
+    const answer = question.answer;
+    if (typeof answer === 'boolean') {
+      question.answer = answer ? 'true' : 'false';
+      continue;
+    }
+    if (!Array.isArray(answer) || !answer.every(entry => typeof entry === 'string')) continue;
+    const parts = answer.map(entry => entry.trim()).filter(Boolean);
+    if (parts.length === 0) {
+      question.answer = null;
+      continue;
+    }
+    const qType = typeof question.question_type === 'string' ? question.question_type : '';
+    if (CHOICE_TYPES.has(qType)) {
+      question.answer = parts.every(part => part.length === 1) ? parts.join('') : parts.join(',');
+    } else if (qType === 'fill_blank') {
+      question.answer = parts.join('||');
+    } else {
+      question.answer = parts.join('\n');
+    }
+  }
+}
 
 const QUESTION_TYPES = ['single_choice', 'multiple_choice', 'indefinite_choice', 'fill_blank', 'short_answer',
   'essay', 'calculation', 'proof', 'true_false', 'matching', 'ordering', 'numeric', 'other'];

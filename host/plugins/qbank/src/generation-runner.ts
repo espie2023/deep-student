@@ -12,7 +12,7 @@ import type { ApiConfig } from '../../llm/api.ts';
 import type { QbankGenerationRequest, QuestionAuthoringDraft, QuestionDocument, SkippedReference } from '../api.ts';
 import type { GenerationTaskRecord } from '../repository/generation-tasks.ts';
 import { questionDocument } from '../repository/authoring-decode.ts';
-import { validateDocument } from './document.ts';
+import { normalizeQuestionAnswers, validateDocument } from './document.ts';
 import { DOCUMENT_CONTRACT, GENERATION_SYSTEM_PROMPT } from './generation-contracts.ts';
 import { legacyDrafts, normalizeGenerationRoot, validateGenerationSourceRefs } from './generation-pipeline.ts';
 import { buildGenerationInstructions } from './generation-prompt.ts';
@@ -150,6 +150,7 @@ async function runGenerationInner(request: QbankGenerationRequest, ports: Genera
   }
   validateCoverage(raw, references.bundle);
   validateGenerationSourceRefs(raw, references.bundle);
+  normalizeQuestionAnswers(raw);
   normalizeGenerationRoot(raw);
   await ports.attachFigures(raw, references.bundle);
 

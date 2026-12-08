@@ -346,4 +346,27 @@ describe('qbank_authoring_service/tests.rs', () => {
         error_type: 'Validation', message: 'CONFLICT: 同源重新解析内容变化，需复核映射，未覆盖已有题目' });
     } finally { await f.dispose(); }
   });
+
+  it('persists tagOverrides (e.g. 待校对) onto committed questions and returns them from qbank_list_questions', async () => {
+    const f = await fixture();
+    try {
+      const doc = document({
+        questions: [
+          question('q1', { original_label: '1', content: 'Question 1', tags: [] }),
+          question('q2', { original_label: '2', content: 'Question 2', tags: ['旧标签'] }),
+        ],
+      });
+      const job = authoringService.saveDraft(f.authoringHost, 'exam_1', doc, {});
+      await f.host.invoke('qbank_commit_authoring_draft', {
+        jobId: job,
+        selectedLocalIds: ['q1', 'q2'],
+        expectedVersion: 1,
+        tagOverrides: { q1: ['待校对'], q2: ['待编辑', '待校对'] },
+      });
+      const list = await f.host.invoke<{ questions: Array<{ id: string; tags: string[] }> }>('qbank_list_questions', {
+        request: { exam_id: 'exam_1', filters: {}, page: 1, page_size: 20 },
+      });
+      expect(list.questions.map(q => q.tags)).toEqual([['待校对'], ['待编辑', '待校对']]);
+    } finally { await f.dispose(); }
+  });
 });

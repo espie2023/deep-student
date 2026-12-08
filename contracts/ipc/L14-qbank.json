@@ -784,6 +784,28 @@
             "x-int": "i64"
           },
           "optional": false
+        },
+        {
+          "key": "tagOverrides",
+          "rustName": "tag_overrides",
+          "schema": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "x-option": "null"
+          },
+          "optional": true
         }
       ],
       "injected": [
