@@ -24,9 +24,72 @@ export interface BatchSplitOptions {
   /** 单批估算请求体字节上限；为 null 时不按字节切分（例如 OCR 完整覆盖的纯文本模式）。 */
   maxBytesPerBatch?: number | null;
   pageByteSizes?: ReadonlyMap<string, number> | null;
+  /** 单批文本字符数上限（防单次输出超出模型 max_output_tokens 导致抽样漏题或截断）；为 null 时不按字符切分。 */
+  maxCharsPerBatch?: number | null;
+  /** 每页字符数（键为 `pageSizeKey(source_id, page)`），缺省时回退读取 `page.text_hint.length`。 */
+  pageCharCounts?: ReadonlyMap<string, number> | null;
 }
 
-/** 将用户选中的 `source_ranges` 拆分为若干可直接交由 `scopedBundle` + `runDocument` 执行的安全批次。 */
+export interface AutoBatchBudget {
+  maxPagesPerBatch: number;
+  maxCharsPerBatch: number;
+}
+
+/**
+ * 按解析模型的输出上限计算单批安全预算：
+ * 既避免整本大 PDF 塞进一次请求导致模型为凑输出容量而“抽样漏题”，也避免单批输出超限截断。
+ */
+export function computeAutoBatchBudget(config: {
+  maxOutputTokens?: number | null;
+  maxTokensLimit?: number | null;
+}): AutoBatchBudget {
+  const configuredOut = typeof config.maxOutputTokens === 'number' && config.maxOutputTokens > 0
+    ? config.maxOutputTokens : 32_768;
+  const effectiveOut = typeof config.maxTokensLimit === 'number' && config.maxTokensLimit > 0
+    ? Math.min(configuredOut, config.maxTokensLimit)
+    : configuredOut;
+  const maxPagesPerBatch = effectiveOut <= 16_384 ? 8 : effectiveOut <= 32_768 ? 12 : 15;
+  const maxCharsPerBatch = Math.min(30_000, Math.max(12_000, Math.floor(effectiveOut * 0.75)));
+  return { maxPagesPerBatch, maxCharsPerBatch };
+}
+
+/** 构造覆盖完整原始来源的 `SourceRange[]`（含分页来源与无分页来源），用于整本自动分批。 */
+export function buildFullSourceRanges(bundle: SourceBundle): SourceRange[] {
+  const ranges: SourceRange[] = [];
+  for (const source of bundle.sources) {
+    const sourceId = typeof source.source_id === 'string' ? source.source_id : '';
+    if (!sourceId) continue;
+    const pageCount = asU64(source.page_count);
+    if (pageCount !== null && pageCount > 0) {
+      ranges.push({ source_id: sourceId, start_page: 1, end_page: pageCount });
+    } else if (source.page_count === null || source.page_count === undefined) {
+      ranges.push({ source_id: sourceId, start_page: null, end_page: null });
+    }
+  }
+  return ranges;
+}
+
+/** 当单个批次仍触发超限或输出截断时，将其二分拆分为两个更小的批次；不可再分时返回 null。 */
+export function bisectBatchRanges(batchRanges: readonly SourceRange[]): [SourceRange[], SourceRange[]] | null {
+  if (batchRanges.length === 1) {
+    const only = batchRanges[0]!;
+    const start = only.start_page ?? null;
+    const end = only.end_page ?? null;
+    if (start === null || end === null || end <= start) return null;
+    const mid = Math.floor((start + end) / 2);
+    return [
+      [{ source_id: only.source_id, start_page: start, end_page: mid }],
+      [{ source_id: only.source_id, start_page: mid + 1, end_page: end }],
+    ];
+  }
+  if (batchRanges.length > 1) {
+    const mid = Math.floor(batchRanges.length / 2);
+    return [batchRanges.slice(0, mid), batchRanges.slice(mid)];
+  }
+  return null;
+}
+
+/** 将来源范围（全量或用户选中的 `source_ranges`）拆分为可直接交由 `scopedBundle` + `runDocument` 执行的安全批次。 */
 export function splitSourceRangesForExecution(
   originalBundle: SourceBundle,
   selectedRanges: readonly SourceRange[],
@@ -38,6 +101,9 @@ export function splitSourceRangesForExecution(
   const maxBytes = options.maxBytesPerBatch === undefined
     ? (pageByteSizes && pageByteSizes.size > 0 ? DEFAULT_MAX_REQUEST_BYTES_PER_RANGE : null)
     : options.maxBytesPerBatch;
+  const pageCharCounts = options.pageCharCounts ?? null;
+  const maxChars = options.maxCharsPerBatch != null && options.maxCharsPerBatch > 0
+    ? options.maxCharsPerBatch : null;
 
   const pageTextByKey = new Map<string, string>();
   for (const page of originalBundle.pages) {
@@ -56,16 +122,20 @@ export function splitSourceRangesForExecution(
     while (cursor <= end) {
       let batchEnd = cursor;
       let batchBytes = 0;
+      let batchChars = 0;
       while (batchEnd <= end && batchEnd - cursor < maxPages) {
         const key = pageSizeKey(range.source_id, batchEnd);
-        const pageBytes = estimatePageRequestBytes(
-          pageByteSizes?.get(key) ?? 0,
-          pageTextByKey.get(key) ?? '',
-        );
+        const textHint = pageTextByKey.get(key) ?? '';
+        const pageBytes = estimatePageRequestBytes(pageByteSizes?.get(key) ?? 0, textHint);
+        const pageChars = pageCharCounts?.get(key) ?? textHint.length;
         if (batchEnd > cursor && maxBytes !== null && maxBytes > 0 && batchBytes + pageBytes > maxBytes) {
           break;
         }
+        if (batchEnd > cursor && maxChars !== null && batchChars + pageChars > maxChars) {
+          break;
+        }
         batchBytes += pageBytes;
+        batchChars += pageChars;
         batchEnd += 1;
       }
       const chunkEnd = Math.max(cursor, batchEnd - 1);

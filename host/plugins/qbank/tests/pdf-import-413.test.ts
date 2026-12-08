@@ -599,20 +599,20 @@ describe('P0-2: Multi-range batching & lossless draft merge', () => {
         format: 'pdf',
         name: '40页同步练习',
         source_ranges: [
-          { source_id: 's1', start_page: 1, end_page: 20 },
-          { source_id: 's1', start_page: 21, end_page: 40 },
+          { source_id: 's1', start_page: 1, end_page: 15 },
+          { source_id: 's1', start_page: 16, end_page: 30 },
         ],
       });
       const result = await prepareDocument(host, request, event => events.push(event), null, new ImportRun(null, '已取消'));
 
       expect(seenBatchPages).toEqual([
-        Array.from({ length: 20 }, (_, i) => i + 1),
-        Array.from({ length: 20 }, (_, i) => i + 21),
+        Array.from({ length: 15 }, (_, i) => i + 1),
+        Array.from({ length: 15 }, (_, i) => i + 16),
       ]);
       expect(seenOcrPages).toEqual(seenBatchPages);
       expect(result.draft_job_id).not.toBeNull();
       expect(result.model_route).toMatchObject({
-        complete_document: true,
+        complete_document: false,
         main_requests: 2,
         batch_count: 2,
       });
@@ -621,8 +621,156 @@ describe('P0-2: Multi-range batching & lossless draft merge', () => {
         { type: 'ChunkStart', chunk_index: 0, total_chunks: 2 },
         { type: 'ChunkCompleted', chunk_index: 0, total_chunks: 2, questions_in_chunk: 1, total_parsed: 1 },
         { type: 'ChunkStart', chunk_index: 1, total_chunks: 2 },
-        { type: 'ChunkCompleted', chunk_index: 1, total_chunks: 2, questions_in_chunk: 0, total_parsed: 1 },
+        { type: 'ChunkCompleted', chunk_index: 1, total_chunks: 2, questions_in_chunk: 1, total_parsed: 2 },
       ]);
+    } finally {
+      storage.dispose();
+    }
+  });
+
+  it('prepareDocument automatically batches a whole dense PDF by char/page budget without manual source_ranges', async () => {
+    const { storage, base } = await createMigratedStorage('qbank-autobatch-');
+    TEMP_DIRS.push(base);
+    try {
+      const db = storage.database('vfs');
+      const ports = vfsTestPorts(db);
+      const full = makePagedBundle(30);
+      const seenBatchPages: number[][] = [];
+      const denseText = '题干内容示例'.repeat(420); // ~2520 chars per page
+
+      const documents: DocumentAuthoring = {
+        loadSourceBundle: async () => full,
+        scoped: (bundle, ranges) => scopedBundle(bundle, ranges),
+        resolveAuthoringConfig: async () => makeMultimodalConfig({ maxOutputTokens: 32768 }),
+        runOcr: async (bundle) => ({
+          id: 'ocr-1', name: 'OCR', model: 'm',
+          pagesText: bundle.pages.map(p => ({ source_id: p.source_id, page: p.page, text: `p${p.page}:${denseText}` })),
+        }),
+        runDocument: async (bundle, _cfg, _cancel, _ocrResult, options) => {
+          expect(options?.allowEmptyQuestions).toBe(true);
+          seenBatchPages.push(bundle.pages.map(p => p.page));
+          const firstPage = bundle.pages[0]!.page;
+          return [{
+            schema_version: 2,
+            mode: 'extract',
+            materials: [],
+            groups: [],
+            questions: [{
+              local_id: 'q1', group_id: null, original_label: String(firstPage), section_path: [],
+              content: `自动分批题 p${firstPage}`, question_type: 'short_answer', options: null,
+              answer: null, explanation: null, structured_data: null, difficulty: 'easy',
+              tags: [], source_refs: [{ source_id: 's1', page: firstPage, bbox: null }],
+              answer_source_refs: [], figures: [], images: [], answer_origin: 'missing',
+              smiles: null, smiles_caption: null, parent_id: null, parent_local_id: null, source_ref: null,
+            }],
+            unmatched_answers: [],
+            coverage: bundle.pages.map(p => ({ source_id: p.source_id, page: p.page, status: 'processed' })),
+            issues: [],
+          }, { json_mode: true, usage: { total_tokens: 200 } }];
+        },
+      };
+
+      const host: ImportServiceHost = {
+        db,
+        blobsDir: join(base, 'vfs_blobs'),
+        exams: ports.exams as never,
+        questions: ports.questions as never,
+        portable: {} as never,
+        authoring: { db, exams: ports.exams, questions: ports.questions },
+        documents,
+      };
+
+      // Note: NO source_ranges passed! Whole 30-page dense PDF auto-splits by 24,576-char budget (~9 pages/batch)
+      const request = importRequestOf({
+        content: Buffer.from('dummy').toString('base64'),
+        format: 'pdf',
+        name: '整本自动分批',
+      });
+      const result = await prepareDocument(host, request, null, null, new ImportRun(null, '已取消'));
+
+      expect(seenBatchPages.length).toBeGreaterThanOrEqual(4);
+      expect(seenBatchPages.flat()).toEqual(Array.from({ length: 30 }, (_, i) => i + 1));
+      expect(result.model_route).toMatchObject({
+        source_route: 'whole_original_source',
+        complete_document: true,
+        main_requests: seenBatchPages.length,
+        batch_count: seenBatchPages.length,
+      });
+    } finally {
+      storage.dispose();
+    }
+  });
+
+  it('prepareDocument automatically bisects a batch when INCOMPLETE_OUTPUT occurs', async () => {
+    const { storage, base } = await createMigratedStorage('qbank-bisect-doc-');
+    TEMP_DIRS.push(base);
+    try {
+      const db = storage.database('vfs');
+      const ports = vfsTestPorts(db);
+      const full = makePagedBundle(6);
+      const attempts: number[][] = [];
+
+      const documents: DocumentAuthoring = {
+        loadSourceBundle: async () => full,
+        scoped: (bundle, ranges) => scopedBundle(bundle, ranges),
+        resolveAuthoringConfig: async () => makeMultimodalConfig({ maxOutputTokens: 32768 }),
+        runOcr: async (bundle) => ({
+          id: 'ocr-1', name: 'OCR', model: 'm',
+          pagesText: bundle.pages.map(p => ({ source_id: p.source_id, page: p.page, text: `第${p.page}页短文本` })),
+        }),
+        runDocument: async (bundle) => {
+          const pages = bundle.pages.map(p => p.page);
+          attempts.push(pages);
+          if (pages.length > 3) {
+            throw new CommandError(AppError.with_details('LLM', '题目解析结果被截断', {
+              code: 'INCOMPLETE_OUTPUT',
+              finish_reason: 'length',
+            }));
+          }
+          const firstPage = pages[0]!;
+          return [{
+            schema_version: 2,
+            mode: 'extract',
+            materials: [],
+            groups: [],
+            questions: [{
+              local_id: 'q1', group_id: null, original_label: String(firstPage), section_path: [],
+              content: `二分后题目 p${firstPage}`, question_type: 'short_answer', options: null,
+              answer: null, explanation: null, structured_data: null, difficulty: 'easy',
+              tags: [], source_refs: [{ source_id: 's1', page: firstPage, bbox: null }],
+              answer_source_refs: [], figures: [], images: [], answer_origin: 'missing',
+              smiles: null, smiles_caption: null, parent_id: null, parent_local_id: null, source_ref: null,
+            }],
+            unmatched_answers: [],
+            coverage: bundle.pages.map(p => ({ source_id: p.source_id, page: p.page, status: 'processed' })),
+            issues: [],
+          }, { json_mode: true, usage: { total_tokens: 150 } }];
+        },
+      };
+
+      const host: ImportServiceHost = {
+        db,
+        blobsDir: join(base, 'vfs_blobs'),
+        exams: ports.exams as never,
+        questions: ports.questions as never,
+        portable: {} as never,
+        authoring: { db, exams: ports.exams, questions: ports.questions },
+        documents,
+      };
+
+      const request = importRequestOf({
+        content: Buffer.from('dummy').toString('base64'),
+        format: 'pdf',
+        name: '截断自动二分测试',
+      });
+      const result = await prepareDocument(host, request, null, null, new ImportRun(null, '已取消'));
+      expect(attempts).toEqual([[1, 2, 3, 4, 5, 6], [1, 2, 3], [4, 5, 6]]);
+      expect(result.model_route).toMatchObject({
+        source_route: 'whole_original_source',
+        complete_document: true,
+        main_requests: 2,
+        batch_count: 2,
+      });
     } finally {
       storage.dispose();
     }

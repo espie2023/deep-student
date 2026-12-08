@@ -6,13 +6,15 @@ import { PDFDocument } from 'pdf-lib';
 import { AppError } from '../../../platform/errors/api.ts';
 import { QbankServiceError } from './question-service.ts';
 
-/** 百度 PaddleOCR-VL 官方文档单份 PDF 页数上限（500 页）。 */
+/** 百度 PaddleOCR-VL 单份 PDF 页数上限（500 页）。 */
 export const BAIDU_PDF_MAX_PAGES = 500;
 /**
- * 百度官方文档 `file_data` 上限为 50 MB；考虑 base64（×4/3）及 `x-www-form-urlencoded` 编码膨胀，
- * 首次提交按原始 35 MiB（编码后约 47 MiB）作为默认阈值；若网关仍返回 413/500，由调用方自动二分切分重试。
+ * 百度官方文档 `file_data` 上限为 50 MB，但实测在 `application/x-www-form-urlencoded` 下，
+ * 原始 PDF 超过 ~10 MiB（14.34 / 19.84 / 28.22 MiB）易卡 102s 触发网关 HTTP 500，
+ * 而 ≤ 8.4 MiB 的子 PDF 均一次成功。默认按 8 MiB（base64 后约 10.7 MiB）首次切批，
+ * 既避免多次 102s 超时空耗，又保留 413/500 自动二分兜底。
  */
-export const BAIDU_PDF_SAFE_RAW_BYTES = 35 * 1024 * 1024;
+export const BAIDU_PDF_SAFE_RAW_BYTES = 8 * 1024 * 1024;
 /** 单页 PDF 无法继续拆分时的硬上限（50 MiB）。 */
 export const BAIDU_PDF_HARD_RAW_BYTES = 50 * 1024 * 1024;
 

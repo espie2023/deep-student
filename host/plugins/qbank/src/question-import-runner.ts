@@ -449,8 +449,8 @@ export async function runDocument(
   validateSourceIdentity(bundle);
   const prompt = `${EXTRACTION_PROMPT}\n\n${DOCUMENT_CONTRACT}\n\n${LATEX_OUTPUT_BRIEF}`;
   const instructions = isScoped(bundle)
-    ? '请只抽取本次已明确提供的原始来源范围中的已有题目；未提供的原始页不得声明为 processed，也不得声称整份文档已完成。'
-    : '请抽取本次全部来源中的已有题目。';
+    ? '请逐题完整抽取本次已明确提供的原始来源范围中的每一道已有题目及全部显式配图 bbox，禁止抽样、跳过或省略任何题目；未提供的原始页不得声明为 processed，也不得声称整份文档已完成。'
+    : '请逐题完整抽取本次全部来源中的每一道已有题目及全部显式配图 bbox，禁止抽样、跳过或省略任何题目。';
   const scopeNote = isScoped(bundle)
     ? `\n\n本次只提供用户明确选择的原始来源范围；未提供页不得声明为 processed，也不得声称整份文档已完成。\n范围信息:\n${JSON.stringify(scopeMetadata(bundle))}`
     : '';

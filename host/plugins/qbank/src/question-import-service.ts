@@ -28,6 +28,7 @@ import * as authoring from './authoring-service.ts';
 import { validateDocument } from './document.ts';
 import * as qbankExport from './export-service.ts';
 import {
+  bisectBatchRanges, buildFullSourceRanges, computeAutoBatchBudget,
   mergeBatchDocuments, sliceOcrResultForBundle, splitSourceRangesForExecution,
   type BatchDocumentOutput,
 } from './merge-drafts.ts';
@@ -36,6 +37,9 @@ import { QbankServiceError } from './question-service.ts';
 import { legacyPages } from './source-bundle-identity.ts';
 import { nodeToValue, valueFromStr } from './raw-json-number.ts';
 import { coverageKey, type SourceBundle, type SourcePage } from './source-bundle.ts';
+import {
+  SOURCE_RANGE_PLAN_REQUIRED_CODE, detectRangePlanReason, pageSizeKey,
+} from './source-range-plan.ts';
 
 export { valueFromStr };
 
@@ -488,6 +492,61 @@ export async function prepareDocument(host: ImportServiceHost, request: ImportRe
         : `正在使用 ${config.name} 理解完整材料...`,
       percent: ocrResult ? 50 : 25,
     });
+    const isAutoBisectableLimitError = (error: unknown): boolean => {
+      const appError = toAppError(error);
+      const details = appError.details;
+      if (details !== null && typeof details === 'object' && !Array.isArray(details)) {
+        const code = (details as Record<string, unknown>).code;
+        if (code === SOURCE_RANGE_PLAN_REQUIRED_CODE || code === 'INCOMPLETE_OUTPUT') return true;
+      }
+      return detectRangePlanReason(appError) !== null;
+    };
+
+    const runBatchedQueue = async (
+      initialQueue: SourceRange[][],
+    ): Promise<[QuestionDocument, JsonObject]> => {
+      const queue = [...initialQueue];
+      const outputs: BatchDocumentOutput[] = [];
+      let completedBatches = 0;
+      let totalParsed = 0;
+      while (queue.length > 0) {
+        run.checkCancelled();
+        const batchRanges = queue.shift()!;
+        const totalPlanned = completedBatches + 1 + queue.length;
+        const batchBundle = host.documents.scoped(originalBundle, batchRanges);
+        const batchOcr = sliceOcrResultForBundle(ocrResult, batchBundle);
+        send(progress, { type: 'ChunkStart', chunk_index: completedBatches, total_chunks: totalPlanned });
+        try {
+          const [batchDoc, batchMeta] = await run.step(
+            host.documents.runDocument(batchBundle, config, run.cancel, batchOcr, { allowEmptyQuestions: true }),
+          );
+          completedBatches += 1;
+          totalParsed += batchDoc.questions.length;
+          send(progress, {
+            type: 'ChunkCompleted',
+            chunk_index: completedBatches - 1,
+            total_chunks: completedBatches + queue.length,
+            questions_in_chunk: batchDoc.questions.length,
+            total_parsed: totalParsed,
+          });
+          outputs.push({ document: batchDoc, metadata: batchMeta });
+        } catch (batchError) {
+          if (!run.cancelled && isAutoBisectableLimitError(batchError)) {
+            const split = bisectBatchRanges(batchRanges);
+            if (split !== null) {
+              host.log?.warn?.(
+                `[qbank] 第 ${completedBatches + 1} 批解析触发超限或截断，自动二分切分为更小批次重试`,
+              );
+              queue.unshift(split[0], split[1]);
+              continue;
+            }
+          }
+          throw batchError;
+        }
+      }
+      return mergeBatchDocuments(outputs, bundle);
+    };
+
     try {
       const hasCompleteOcr = ocrResult !== null && (
         bundle.pages.length === 0
@@ -498,42 +557,55 @@ export async function prepareDocument(host: ImportServiceHost, request: ImportRe
           })()
           : typeof ocrResult.evidenceContent === 'string' && ocrResult.evidenceContent.trim() !== '')
       );
-      const pageByteSizes = !hasCompleteOcr && request.source_ranges.length > 0
+      const targetRanges = request.source_ranges.length > 0
+        ? request.source_ranges
+        : (originalBundle.pages.length > 0 ? buildFullSourceRanges(originalBundle) : []);
+      const pageByteSizes = !hasCompleteOcr && targetRanges.length > 0
         ? host.documents.measurePageBytes?.(bundle) ?? null
         : null;
-      const executionBatches = request.source_ranges.length > 0
-        ? splitSourceRangesForExecution(originalBundle, request.source_ranges, {
-          maxPagesPerBatch: 20,
+      const pageCharCounts = new Map<string, number>();
+      if (ocrResult?.pagesText) {
+        for (const item of ocrResult.pagesText) {
+          pageCharCounts.set(pageSizeKey(item.source_id, item.page), item.text.length);
+        }
+      } else {
+        for (const page of bundle.pages) {
+          pageCharCounts.set(pageSizeKey(page.source_id, page.page), (page.text_hint ?? '').length);
+        }
+      }
+      const autoBudget = computeAutoBatchBudget(config);
+      const executionBatches = targetRanges.length > 0
+        ? splitSourceRangesForExecution(originalBundle, targetRanges, {
+          maxPagesPerBatch: autoBudget.maxPagesPerBatch,
+          maxCharsPerBatch: autoBudget.maxCharsPerBatch,
+          pageCharCounts,
           maxBytesPerBatch: hasCompleteOcr ? null : undefined,
           pageByteSizes,
         })
         : [];
 
       if (executionBatches.length > 1) {
-        const outputs: BatchDocumentOutput[] = [];
-        let totalParsed = 0;
-        for (let batchIndex = 0; batchIndex < executionBatches.length; batchIndex += 1) {
-          run.checkCancelled();
-          const batchRanges = executionBatches[batchIndex]!;
-          const batchBundle = host.documents.scoped(originalBundle, batchRanges);
-          const batchOcr = sliceOcrResultForBundle(ocrResult, batchBundle);
-          send(progress, { type: 'ChunkStart', chunk_index: batchIndex, total_chunks: executionBatches.length });
-          const [batchDoc, batchMeta] = await run.step(
-            host.documents.runDocument(batchBundle, config, run.cancel, batchOcr, { allowEmptyQuestions: true }),
-          );
-          totalParsed += batchDoc.questions.length;
-          send(progress, {
-            type: 'ChunkCompleted',
-            chunk_index: batchIndex,
-            total_chunks: executionBatches.length,
-            questions_in_chunk: batchDoc.questions.length,
-            total_parsed: totalParsed,
-          });
-          outputs.push({ document: batchDoc, metadata: batchMeta });
-        }
-        [document, metadata] = mergeBatchDocuments(outputs, bundle);
+        host.log?.info?.(
+          `[qbank] 启动自动分批解析: pages=${bundle.pages.length}, batches=${executionBatches.length}, maxPages=${autoBudget.maxPagesPerBatch}, maxChars=${autoBudget.maxCharsPerBatch}`,
+        );
+        [document, metadata] = await runBatchedQueue(executionBatches);
       } else {
-        [document, metadata] = await run.step(host.documents.runDocument(bundle, config, run.cancel, ocrResult));
+        try {
+          [document, metadata] = await run.step(host.documents.runDocument(bundle, config, run.cancel, ocrResult));
+        } catch (singleError) {
+          const singleRange = executionBatches[0];
+          const split = !run.cancelled && singleRange && isAutoBisectableLimitError(singleError)
+            ? bisectBatchRanges(singleRange)
+            : null;
+          if (split !== null) {
+            host.log?.warn?.(
+              `[qbank] 单批解析触发超限或截断，自动二分切分为 2 批重试`,
+            );
+            [document, metadata] = await runBatchedQueue([split[0], split[1]]);
+          } else {
+            throw singleError;
+          }
+        }
       }
     } catch (error) {
       if (!run.cancelled) {
