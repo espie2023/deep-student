@@ -133,12 +133,13 @@ export interface QuestionImage {
    * - question：题干/答案确认图
    * - material：共享材料图
    * - option：选项图
+   * - explanation：题目解析配图
    * - source：自动关联的原始整页/整题截图（折叠展示）
    */
   role?: QuestionImageRole | null;
 }
 
-export type QuestionImageRole = 'question' | 'material' | 'option' | 'source';
+export type QuestionImageRole = 'question' | 'material' | 'option' | 'explanation' | 'source';
 
 /**
  * 判断图片是否为「原始来源截图」。

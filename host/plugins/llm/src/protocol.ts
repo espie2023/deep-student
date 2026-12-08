@@ -428,7 +428,8 @@ export function effectiveApiProtocolForConfig(config: ProtocolConfigLike): strin
     } else if (
       normalized === 'openai_chat_completions' ||
       normalized === 'anthropic_messages' ||
-      normalized === 'google_generate_content'
+      normalized === 'google_generate_content' ||
+      normalized === 'baidu_paddleocr_vl'
     ) {
       return normalized;
     }
@@ -539,6 +540,7 @@ const ADAPTER_ID_BY_KEY: Readonly<Record<string, string>> = {
   kimi: 'moonshot',
   ernie: 'ernie',
   baidu: 'ernie',
+  baidu_ocr: 'general',
   anthropic: 'anthropic',
   claude: 'anthropic',
   google: 'google',

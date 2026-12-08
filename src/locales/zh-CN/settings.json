@@ -200,6 +200,10 @@
         "anthropic_messages": {
           "label": "Anthropic Messages",
           "description": "原生 Messages 协议，适用于 Claude，以及 MiniMax（官方默认）、智谱、Moonshot、小米 MiMo 等兼容端点。"
+        },
+        "baidu_paddleocr_vl": {
+          "label": "Baidu PaddleOCR-VL",
+          "description": "百度智能云 PaddleOCR-VL 文档解析异步接口（OAuth2 API Key + Secret Key）。"
         }
       },
       "model_name_hint": "请输入准确的模型名称，这将用于API调用",
@@ -738,8 +742,14 @@
       "openai_chat_completions": "OpenAI Chat Completions",
       "openai_responses": "OpenAI Responses",
       "google_generate_content": "Google GenerateContent",
-      "anthropic_messages": "Anthropic Messages"
+      "anthropic_messages": "Anthropic Messages",
+      "baidu_paddleocr_vl": "Baidu PaddleOCR-VL"
     },
+    "baidu_ocr_hint": "使用百度智能云 OAuth2（API Key + Secret Key）鉴权，并调用 PaddleOCR-VL 文档解析异步接口（/task 与 /task/query）。",
+    "baidu_api_key_label": "API Key (client_id)",
+    "baidu_api_key_placeholder": "输入百度智能云 API Key",
+    "baidu_secret_key_label": "Secret Key (client_secret)",
+    "baidu_secret_key_placeholder": "输入百度智能云 Secret Key",
     "providers": {
       "openai": "OpenAI",
       "openai_codex": "OpenAI Codex",
@@ -759,6 +769,7 @@
       "opencode_go": "OpenCode Go",
       "grok": "xAI (Grok)",
       "ernie": "百度文心",
+      "baidu_ocr": "百度智能云 OCR (PaddleOCR-VL)",
       "mistral": "Mistral",
       "openrouter": "OpenRouter",
       "ollama": "Ollama",
@@ -1376,6 +1387,15 @@
       "threshold": "PDF 文本阈值",
       "threshold_desc": "提取的文本字符数少于此值时，判定为扫描件并触发 OCR",
       "threshold_suffix": " 字符"
+    },
+    "exam_sheet_entry": {
+      "title": "题目集导入 OCR 入口",
+      "mode_label": "默认识别入口",
+      "mode_desc": "选择题目集导入时优先使用的 OCR 识别入口；选择百度 PaddleOCR-VL 时将优先路由至已配置的百度智能云文档解析服务。",
+      "options": {
+        "default": "默认入口（按引擎优先级调度）",
+        "baidu_paddleocr_vl": "百度 PaddleOCR-VL"
+      }
     },
     "reset_success": "设置已重置为默认值",
     "tip": "OCR 会使用配置的 OCR 模型进行文字识别。对于多页 PDF，会逐页进行识别并支持断点续传。",
@@ -3107,6 +3127,15 @@
   "pdf": {
     "title": "PDF 阅读器设置",
     "description": "调整 PDF 渲染性能与功能开关",
+    "exam_sheet_entry": {
+      "title": "题目集导入 OCR 入口",
+      "mode_label": "默认识别入口",
+      "mode_desc": "选择题目集导入时优先使用的 OCR 识别入口；选择百度 PaddleOCR-VL 时将优先路由至已配置的百度智能云文档解析服务。",
+      "options": {
+        "default": "默认入口（按引擎优先级调度）",
+        "baidu_paddleocr_vl": "百度 PaddleOCR-VL"
+      }
+    },
     "reset_success": "设置已重置为默认值",
     "pages": " 页",
     "performance": {

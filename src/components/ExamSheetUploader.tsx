@@ -33,6 +33,7 @@ import { Progress } from '@/components/ui/shad/Progress';
 import { CustomScrollArea } from './custom-scroll-area';
 import { LatexText } from './LatexText';
 import { TauriAPI, type ExamSheetSessionDetail } from '@/utils/tauriApi';
+import { PRESET_REVIEW_TAGS, loadCustomReviewTags, saveCustomReviewTag } from '@/constants/questionReviewTags';
 import { showGlobalNotification } from '@/components/UnifiedNotification';
 import { emitImportDebug } from '@/shared/debug/channels/questionImport';
 import { UnifiedModelSelector, type UnifiedModelInfo } from '@/components/shared/UnifiedModelSelector';
@@ -290,6 +291,8 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
   // 取消导入的内联二次确认（不使用模态框）
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [llmProgress, setLlmProgress] = useState({ percent: 0, message: '' });
+  const [ocrPhaseStatus, setOcrPhaseStatus] = useState<'idle' | 'running' | 'done' | 'skipped'>('idle');
+  const [parsePhaseStatus, setParsePhaseStatus] = useState<'idle' | 'running' | 'done'>('idle');
   // 后端 Completed 事件标记的「可能缺题」（VLM 中途失败 / 部分写库失败），在完成页提示
   const [importIncomplete, setImportIncomplete] = useState(false);
   // 断点续导：流式导入失败但已有 checkpoint 时提供"从断点恢复"入口
@@ -307,6 +310,9 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
   const [selectedModelId, setSelectedModelId] = useState<string>('');
   const [availableModels, setAvailableModels] = useState<UnifiedModelInfo[]>([]);
   const [defaultModelId, setDefaultModelId] = useState('');
+  const [selectedOcrConfigId, setSelectedOcrConfigId] = useState<string>('');
+  const [ocrModels, setOcrModels] = useState<UnifiedModelInfo[]>([]);
+  const [defaultOcrConfigId, setDefaultOcrConfigId] = useState<string>('');
   const [plannedRoute, setPlannedRoute] = useState<ImportDraftResponse['model_route']>(null);
 
   const [error, setError] = useState<string | null>(null);
@@ -320,6 +326,10 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
 
   // 完成页：用户取消勾选不需要录入的题目
   const [excludedCardIds, setExcludedCardIds] = useState<Set<string>>(new Set());
+  const [draftTagOverrides, setDraftTagOverrides] = useState<Record<string, string[]>>({});
+  const [customReviewTags, setCustomReviewTags] = useState<string[]>(() => loadCustomReviewTags());
+  const [activeTagInputCardId, setActiveTagInputCardId] = useState<string | null>(null);
+  const [customTagDraft, setCustomTagDraft] = useState('');
   const [isConfirming, setIsConfirming] = useState(false);
   const [reviewAcknowledged, setReviewAcknowledged] = useState(false);
 
@@ -399,8 +409,11 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
       const chatModels = (configs || []).filter((cfg: ApiConfig) => {
         const isEmbedding = cfg.isEmbedding === true || (cfg as any).is_embedding === true;
         const isReranker = cfg.isReranker === true || (cfg as any).is_reranker === true;
+        const isBaiduOcrOnly =
+          cfg.apiProtocol === 'baidu_paddleocr_vl' ||
+          (cfg.providerType ?? '').trim().toLowerCase() === 'baidu_ocr';
         const isEnabled = cfg.enabled !== false;
-        return !isEmbedding && !isReranker && isEnabled;
+        return !isEmbedding && !isReranker && !isBaiduOcrOnly && isEnabled;
       });
       setAvailableModels(
         chatModels.map((cfg: ApiConfig) => ({
@@ -411,10 +424,53 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
           isReasoning: cfg.isReasoning,
         }))
       );
-      if (typeof TauriAPI.getModelAssignments === 'function') {
-        const assignments = await TauriAPI.getModelAssignments();
+      const ocrCandidates = (configs || []).filter((cfg: ApiConfig) => {
+        const isEnabled = cfg.enabled !== false;
+        const isBaiduOcr =
+          cfg.apiProtocol === 'baidu_paddleocr_vl' ||
+          (cfg.providerType ?? '').trim().toLowerCase() === 'baidu_ocr';
+        return isEnabled && (cfg.isMultimodal === true || isBaiduOcr);
+      });
+      setOcrModels(
+        ocrCandidates.map((cfg: ApiConfig) => ({
+          id: cfg.id,
+          name: cfg.name,
+          model: cfg.model,
+          isMultimodal: true,
+          isReasoning: cfg.isReasoning,
+        }))
+      );
+      const [assignments, entryMode, availableOcrList] = await Promise.all([
+        typeof TauriAPI.getModelAssignments === 'function' ? TauriAPI.getModelAssignments().catch(() => null) : Promise.resolve(null),
+        invoke<string | null>('get_setting', { key: 'ocr.exam_sheet_entry_mode' }).catch(() => null),
+        invoke<Array<{ configId: string; enabled: boolean }>>('get_available_ocr_models').catch(() => []),
+      ]);
+      if (assignments) {
         setDefaultModelId(assignments?.model2_config_id || assignments?.model2ConfigId || '');
       }
+      let resolvedDefaultOcr = '';
+      if (entryMode === 'baidu_paddleocr_vl') {
+        const baiduCfg = ocrCandidates.find(
+          (cfg: ApiConfig) =>
+            cfg.apiProtocol === 'baidu_paddleocr_vl' ||
+            (cfg.providerType ?? '').trim().toLowerCase() === 'baidu_ocr',
+        );
+        if (baiduCfg) resolvedDefaultOcr = baiduCfg.id;
+      }
+      // 优先遵循设置页「OCR引擎」中用户启用的最高优先级引擎（OcrEngineCard 仅更新此列表顺序，不回写 model_assignments）
+      if (!resolvedDefaultOcr && Array.isArray(availableOcrList)) {
+        const firstEnabledOcr = availableOcrList.find(
+          (item) => item.enabled && ocrCandidates.some((c: ApiConfig) => c.id === item.configId),
+        );
+        if (firstEnabledOcr) resolvedDefaultOcr = firstEnabledOcr.configId;
+      }
+      if (!resolvedDefaultOcr && assignments?.exam_sheet_ocr_model_config_id) {
+        if (ocrCandidates.some((c: ApiConfig) => c.id === assignments.exam_sheet_ocr_model_config_id)) {
+          resolvedDefaultOcr = assignments.exam_sheet_ocr_model_config_id;
+        }
+      }
+      setDefaultOcrConfigId(resolvedDefaultOcr);
+      setSelectedOcrConfigId((prev) => prev || resolvedDefaultOcr);
     } catch (error: unknown) {
       debugLog.error('[ExamSheetUploader] Failed to load models:', error);
       setAvailableModels([]);
@@ -502,6 +558,12 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
 
         switch (payload.type) {
           case 'Preprocessing':
+            if (payload.stage === 'ocr') {
+              setOcrPhaseStatus('running');
+            } else if (payload.stage === 'understanding_document') {
+              setOcrPhaseStatus(prev => (prev === 'running' ? 'done' : prev === 'idle' ? 'skipped' : prev));
+              setParsePhaseStatus('running');
+            }
             advance(payload.percent || 0, payload.message || t('exam_sheet:uploader.preprocessing'));
             break;
           case 'RenderingPages': {
@@ -514,6 +576,7 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
             break;
           }
           case 'OcrImageCompleted': {
+            setOcrPhaseStatus('running');
             // OCR/VLM 阶段占进度条 20~40%（DOCX 预处理已占到 20%）
             const done = (payload.image_index || 0) + 1;
             const total = payload.total_images || 1;
@@ -524,6 +587,7 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
             break;
           }
           case 'OcrPhaseCompleted':
+            setOcrPhaseStatus('done');
             advance(40, t('exam_sheet:uploader.ocr_phase_done', { total: payload.total_images }));
             break;
           case 'ExtractingFigures': {
@@ -547,7 +611,7 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
               activeAttempt.createdSessionId = payload.session_id;
               rangeRetrySessionRef.current = payload.session_id;
             }
-            advance(42, t('exam_sheet:uploader.parsing_started'));
+            advance(8, t('exam_sheet:uploader.parsing_document'));
             break;
           case 'ChunkStart':
             // LLM 解析阶段占 42~90%
@@ -584,6 +648,8 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
           case 'Completed':
             // ★ #6(round2): VLM 中途失败但已存部分题时 partial=true；写库失败 failed_count>0。
             // 两者都意味着「可能缺题」，在完成页提示（非阻塞，不触发失败态）
+            setOcrPhaseStatus(prev => (prev === 'running' ? 'done' : prev));
+            setParsePhaseStatus('done');
             parsedCountRef.current = payload.total_questions || 0;
             setImportIncomplete(Boolean(payload.partial) || (payload.failed_count || 0) > 0);
             setLlmProgress({
@@ -642,6 +708,14 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
     setImportSummary(buildDraftImportSummary(detail) ?? buildImportSummary(detail, baselineCardIdsRef.current));
     setPendingDetail(detail);
     setExcludedCardIds(new Set());
+    const initialTags: Record<string, string[]> = {};
+    for (const q of detail.draft_document?.questions ?? []) {
+      const qTags = (q as { tags?: string[] }).tags;
+      initialTags[q.local_id] = Array.isArray(qTags) ? [...qTags] : [];
+    }
+    setDraftTagOverrides(initialTags);
+    setActiveTagInputCardId(null);
+    setCustomTagDraft('');
     setReviewAcknowledged(false);
     if (draftMetadata(detail)?.complete_document === false) setImportIncomplete(true);
     setStep('summary');
@@ -687,6 +761,7 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
         folder_id: undefined,
         session_id: attempt.targetSessionId || sessionId || undefined,
         model_config_id: selectedModelId || undefined,
+        ocr_config_id: selectedOcrConfigId || '__none__',
         import_id: attempt.id,
         source_ranges: sourceRanges.length ? sourceRanges : undefined,
       },
@@ -700,7 +775,7 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
       if (response.metadata) response.metadata = { ...response.metadata, complete_document: false };
     }
     return response;
-  }, [sessionId, selectedModelId]);
+  }, [sessionId, selectedModelId, selectedOcrConfigId]);
 
   // 开始处理：图片与文档统一走流式导入，差别只在 content / format / 默认名称
   const handleStartProcess = useCallback(async (sourceRanges: QuestionSourceRange[] = []) => {
@@ -754,6 +829,8 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
       if (!isCurrentImportAttempt(attempt)) return;
       const { content, format, name } = preparedSourceRef.current;
 
+      setOcrPhaseStatus(selectedOcrConfigId ? 'running' : 'skipped');
+      setParsePhaseStatus('idle');
       setLlmProgress({ percent: 5, message: t('exam_sheet:uploader.parsing_document') });
       const response = await runStreamImport(attempt, content, format, name, sourceRanges);
       if (!isCurrentImportAttempt(attempt)) return;
@@ -798,6 +875,7 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
           jobId: pendingDetail.draft_job_id,
           selectedLocalIds,
           expectedVersion: pendingDetail.draft_version,
+          tagOverrides: draftTagOverrides,
         });
         if (!receipt.committed) throw new Error(t('exam_sheet:uploader.commit_not_confirmed'));
         const updatedDetail = await TauriAPI.getExamSheetSessionDetail(receipt.exam_id);
@@ -1268,6 +1346,26 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
                 </div>
               )}
 
+              {/* OCR 引擎与解析模型：显式选择两阶段引擎 */}
+              {hasFiles && ocrModels.length > 0 && (
+                <div className="flex items-center gap-2 text-sm" data-testid="exam-uploader-ocr-model">
+                  <span className="flex-shrink-0 text-muted-foreground">识别引擎</span>
+                  <UnifiedModelSelector
+                    models={ocrModels}
+                    value={selectedOcrConfigId}
+                    onChange={setSelectedOcrConfigId}
+                    variant="compact"
+                    allowEmpty
+                    emptyLabel="不使用前置识别（直接多模态识图）"
+                    placeholder={defaultOcrConfigId ? (ocrModels.find(m => m.id === defaultOcrConfigId)?.name ?? '默认识别引擎') : '不使用前置识别（直接多模态识图）'}
+                    className="flex-1"
+                  />
+                  {selectedOcrConfigId && selectedOcrConfigId === defaultOcrConfigId && (
+                    <span className="shrink-0 text-xs text-muted-foreground">（系统默认）</span>
+                  )}
+                </div>
+              )}
+
               {/* 解析模型：图片与文档都经同一条模型管线；没有可选模型时不展示空下拉 */}
               {hasFiles && availableModels.length > 0 && (
                 <div className="flex items-center gap-2 text-sm" data-testid="exam-uploader-model">
@@ -1305,8 +1403,35 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
 
           {step === 'processing' && (
             <div className="flex flex-col flex-1 min-h-0 gap-3 ui-slide-fade-in [--ui-enter-x:24px]">
-              {/* 唯一的进度表达：一行状态文字 + 一条进度条 + 取消 */}
-              <div className="flex-shrink-0 space-y-2 rounded-lg bg-muted/30 p-3" data-testid="exam-uploader-progress">
+              {/* 两阶段进度：1. OCR 识别 -> 2. 题目解析 */}
+              <div className="flex-shrink-0 space-y-2.5 rounded-lg bg-muted/30 p-3" data-testid="exam-uploader-progress">
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <div className="inline-flex items-center gap-1.5">
+                    {ocrPhaseStatus === 'done' ? (
+                      <CheckCircle size={14} className="text-success" weight="fill" />
+                    ) : ocrPhaseStatus === 'running' ? (
+                      <CircleNotch size={14} className="animate-spin text-primary" />
+                    ) : (
+                      <span className="inline-block h-2 w-2 rounded-full bg-muted-foreground/40" />
+                    )}
+                    <span className={ocrPhaseStatus === 'running' ? 'font-medium text-foreground' : ocrPhaseStatus === 'done' ? 'text-success' : 'text-muted-foreground'}>
+                      1. 文档识别{ocrPhaseStatus === 'skipped' ? '（已跳过）' : ocrPhaseStatus === 'done' ? '（已完成）' : ocrPhaseStatus === 'running' ? '（进行中）' : ''}
+                    </span>
+                  </div>
+                  <span className="text-muted-foreground/50">→</span>
+                  <div className="inline-flex items-center gap-1.5">
+                    {parsePhaseStatus === 'done' ? (
+                      <CheckCircle size={14} className="text-success" weight="fill" />
+                    ) : parsePhaseStatus === 'running' ? (
+                      <CircleNotch size={14} className="animate-spin text-primary" />
+                    ) : (
+                      <span className="inline-block h-2 w-2 rounded-full bg-muted-foreground/40" />
+                    )}
+                    <span className={parsePhaseStatus === 'running' ? 'font-medium text-foreground' : parsePhaseStatus === 'done' ? 'text-success' : 'text-muted-foreground'}>
+                      2. 题目解析{parsePhaseStatus === 'done' ? '（已完成）' : parsePhaseStatus === 'running' ? '（进行中）' : '（等待中）'}
+                    </span>
+                  </div>
+                </div>
                 <div className="flex items-center gap-2">
                   <CircleNotch size={16} className="flex-shrink-0 animate-spin text-primary" />
                   <span className="min-w-0 flex-1 text-sm font-medium" aria-live="polite">{llmProgress.message}</span>
@@ -1460,22 +1585,55 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
                           {typeof issue === 'string' ? issue : JSON.stringify(issue)}
                         </div>
                       ))}
-                      {cards.map((card) => {
+                      {cards.map((card, cardIdx) => {
                         const isExcluded = excludedCardIds.has(card.card_id);
                         const text = card.ocr_text?.trim() || card.question_label || '';
+                        const draftImages =
+                          ((pendingDetail?.draft_document?.questions?.[cardIdx] as {
+                            images?: Array<{ id?: string; role?: string | null }>;
+                          } | undefined)?.images ?? []).filter(
+                            (img) => img.role !== 'source',
+                          );
+                        const cardTags = draftTagOverrides[card.card_id] ?? [];
+                        const selectableTags = Array.from(
+                          new Set<string>([...PRESET_REVIEW_TAGS, ...customReviewTags, ...cardTags]),
+                        );
+                        const toggleCardTag = (tag: string) => {
+                          setDraftTagOverrides((prev) => {
+                            const current = prev[card.card_id] ?? [];
+                            const next = current.includes(tag)
+                              ? current.filter((t) => t !== tag)
+                              : [...current, tag];
+                            return { ...prev, [card.card_id]: next };
+                          });
+                        };
+                        const addCustomTag = () => {
+                          const clean = customTagDraft.trim();
+                          if (!clean) return;
+                          setCustomReviewTags(saveCustomReviewTag(clean));
+                          setDraftTagOverrides((prev) => {
+                            const current = prev[card.card_id] ?? [];
+                            return current.includes(clean)
+                              ? prev
+                              : { ...prev, [card.card_id]: [...current, clean] };
+                          });
+                          setCustomTagDraft('');
+                          setActiveTagInputCardId(null);
+                        };
                         return (
-                          <label
+                          <div
                             key={card.card_id}
                             data-testid="exam-uploader-summary-question"
                             className={cn(
-                              'flex cursor-pointer items-start gap-2.5 px-3 py-2 transition-colors',
+                              'flex items-start gap-2.5 px-3 py-2 transition-colors',
                               isExcluded ? 'opacity-50' : 'hover:bg-[var(--interactive-hover)]',
                               touchRow,
                             )}
                           >
                             <input
                               type="checkbox"
-                              className="mt-1 h-4 w-4 flex-shrink-0 accent-primary"
+                              aria-label={`选择题目 ${cardIdx + 1}`}
+                              className="mt-1 h-4 w-4 flex-shrink-0 cursor-pointer accent-primary"
                               checked={!isExcluded}
                               onChange={() => {
                                 setExcludedCardIds(prev => {
@@ -1487,12 +1645,111 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
                               }}
                             />
                             <div className="min-w-0 flex-1">
-                              <div className={cn('line-clamp-2 text-sm', isExcluded && 'line-through')}>
+                              <div
+                                className={cn('cursor-pointer line-clamp-2 text-sm', isExcluded && 'line-through')}
+                                onClick={() => {
+                                  setExcludedCardIds(prev => {
+                                    const next = new Set(prev);
+                                    if (next.has(card.card_id)) next.delete(card.card_id);
+                                    else next.add(card.card_id);
+                                    return next;
+                                  });
+                                }}
+                              >
                                 {text ? <LatexText content={text} /> : t('exam_sheet:uploader.no_content')}
                               </div>
                               {renderQuestionMeta({ question_type: card.question_type, answer: card.answer })}
+                              {draftImages.length > 0 && (
+                                <div className="mt-1 flex flex-wrap gap-1.5">
+                                  {draftImages.map((img, imgIdx) => {
+                                    const roleLabel =
+                                      img.role === 'explanation'
+                                        ? '解析图'
+                                        : img.role === 'option'
+                                          ? '选项图'
+                                          : img.role === 'material'
+                                            ? '材料图'
+                                            : '题干图';
+                                    return (
+                                      <span
+                                        key={img.id || imgIdx}
+                                        className={cn(
+                                          'inline-flex items-center rounded px-1.5 py-0.5 text-[11px]',
+                                          img.role === 'explanation'
+                                            ? 'bg-info/15 text-info'
+                                            : 'bg-muted text-muted-foreground',
+                                        )}
+                                      >
+                                        配图 {imgIdx + 1}：{roleLabel}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              {pendingDetail?.draft_job_id && (
+                                <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                  <span className="text-[11px] text-muted-foreground mr-0.5">人工标记：</span>
+                                  {selectableTags.map((tag) => {
+                                    const active = cardTags.includes(tag);
+                                    return (
+                                      <button
+                                        key={tag}
+                                        type="button"
+                                        onClick={() => toggleCardTag(tag)}
+                                        className={cn(
+                                          'inline-flex items-center rounded px-1.5 py-0.5 text-[11px] border transition-colors',
+                                          active
+                                            ? 'border-primary/40 bg-primary/15 text-primary font-medium'
+                                            : 'border-border/50 bg-muted/40 text-muted-foreground hover:bg-muted',
+                                        )}
+                                      >
+                                        {tag}
+                                      </button>
+                                    );
+                                  })}
+                                  {activeTagInputCardId === card.card_id ? (
+                                    <span className="inline-flex items-center gap-1">
+                                      <input
+                                        type="text"
+                                        value={customTagDraft}
+                                        autoFocus
+                                        placeholder="输入标签"
+                                        onChange={(e) => setCustomTagDraft(e.target.value)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            addCustomTag();
+                                          } else if (e.key === 'Escape') {
+                                            setActiveTagInputCardId(null);
+                                            setCustomTagDraft('');
+                                          }
+                                        }}
+                                        className="h-5 w-20 rounded border border-border bg-background px-1.5 text-[11px] outline-none focus:border-primary"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={addCustomTag}
+                                        className="rounded bg-primary px-1.5 py-0.5 text-[11px] text-primary-foreground"
+                                      >
+                                        添加
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setActiveTagInputCardId(card.card_id);
+                                        setCustomTagDraft('');
+                                      }}
+                                      className="inline-flex items-center rounded border border-dashed border-border/60 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                                    >
+                                      + 自定义
+                                    </button>
+                                  )}
+                                </div>
+                              )}
                             </div>
-                          </label>
+                          </div>
                         );
                       })}
                     </CustomScrollArea>

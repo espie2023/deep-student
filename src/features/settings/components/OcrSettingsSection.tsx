@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { ArrowCounterClockwise, CircleNotch } from '@phosphor-icons/react';
 import { SettingRow, SwitchRow, SettingsSlider, GroupTitle } from './settingsTabPrimitives';
 import { Switch } from '@/components/ui/shad/Switch';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/shad/Select';
 import { DsButton } from '@/components/ui/DsButton';
 import { showGlobalNotification } from '@/components/UnifiedNotification';
 import { saveSetting } from '@/utils/settingsApi';
@@ -39,6 +40,7 @@ interface OcrStrategyConfig {
   pdfTextThreshold: number;
   ocrImages: boolean;
   ocrScannedPdf: boolean;
+  examSheetEntryMode: 'default' | 'baidu_paddleocr_vl';
 }
 
 /**
@@ -52,6 +54,7 @@ const DEFAULT_CONFIG: OcrStrategyConfig = {
   pdfTextThreshold: 100,
   ocrImages: true,
   ocrScannedPdf: true,
+  examSheetEntryMode: 'default',
 };
 
 export const OcrSettingsSection: React.FC = () => {
@@ -66,11 +69,12 @@ export const OcrSettingsSection: React.FC = () => {
       setLoading(true);
       const getSetting = (key: string) => invoke<string | null>('get_setting', { key }).catch(() => null);
 
-      const [enabled, threshold, ocrImages, ocrScannedPdf] = await Promise.all([
+      const [enabled, threshold, ocrImages, ocrScannedPdf, examSheetEntryMode] = await Promise.all([
         getSetting('ocr.enabled'),
         getSetting('ocr.pdf_text_threshold'),
         getSetting('ocr.images'),
         getSetting('ocr.scanned_pdf'),
+        getSetting('ocr.exam_sheet_entry_mode'),
       ]);
 
       const parseBool = (v: string | null, fallback: boolean) =>
@@ -83,6 +87,7 @@ export const OcrSettingsSection: React.FC = () => {
         pdfTextThreshold: !isNaN(parsedThreshold) && parsedThreshold > 0 ? parsedThreshold : DEFAULT_CONFIG.pdfTextThreshold,
         ocrImages: parseBool(ocrImages, DEFAULT_CONFIG.ocrImages),
         ocrScannedPdf: parseBool(ocrScannedPdf, DEFAULT_CONFIG.ocrScannedPdf),
+        examSheetEntryMode: examSheetEntryMode === 'baidu_paddleocr_vl' ? 'baidu_paddleocr_vl' : 'default',
       });
     } catch (error: unknown) {
       console.error('加载 OCR 配置失败:', error);
@@ -151,6 +156,7 @@ export const OcrSettingsSection: React.FC = () => {
         save('ocr.pdf_text_threshold', '100'),
         save('ocr.images', 'true'),
         save('ocr.scanned_pdf', 'true'),
+        save('ocr.exam_sheet_entry_mode', 'default'),
       ]);
       setConfig(DEFAULT_CONFIG);
       showGlobalNotification('success', t('settings:ocr.reset_success'));
@@ -205,6 +211,47 @@ export const OcrSettingsSection: React.FC = () => {
         {/* ★ 2026-09-07 P3：移除「多模态模型跳过 OCR」开关。
             是否跳过 OCR 由后端按当前默认对话模型的多模态能力运行时决定，
             不再是用户偏好；原 ocr.skip_for_multimodal 键已废弃。 */}
+      </GroupCard>
+
+      {/* 题目集导入 OCR 入口 */}
+      <SubGroupTitle title={t('settings:ocr.exam_sheet_entry.title', { defaultValue: '题目集导入 OCR 入口' })} />
+      <GroupCard>
+        <SettingRow
+          controlClassName="md:w-[240px]"
+          title={t('settings:ocr.exam_sheet_entry.mode_label', { defaultValue: '默认识别入口' })}
+          description={t('settings:ocr.exam_sheet_entry.mode_desc', {
+            defaultValue: '选择题目集导入时优先使用的 OCR 识别入口；选择百度 PaddleOCR-VL 时将优先路由至已配置的百度智能云文档解析服务。',
+          })}
+        >
+          <Select
+            value={config.examSheetEntryMode}
+            disabled={saving || !config.enabled}
+            onValueChange={async (val) => {
+              const nextMode = val === 'baidu_paddleocr_vl' ? 'baidu_paddleocr_vl' : 'default';
+              const prevMode = config.examSheetEntryMode;
+              setConfig(prev => ({ ...prev, examSheetEntryMode: nextMode }));
+              try {
+                await persistSetting('ocr.exam_sheet_entry_mode', nextMode);
+              } catch (err: unknown) {
+                setConfig(prev => ({ ...prev, examSheetEntryMode: prevMode }));
+                debugLog.error('[OcrSettings] Failed to save examSheetEntryMode:', err);
+                showGlobalNotification('error', t('settings:ocr.saveFailed', 'Failed to save setting'));
+              }
+            }}
+          >
+            <SelectTrigger className="h-9">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="default">
+                {t('settings:ocr.exam_sheet_entry.options.default', { defaultValue: '默认入口（按引擎优先级调度）' })}
+              </SelectItem>
+              <SelectItem value="baidu_paddleocr_vl">
+                {t('settings:ocr.exam_sheet_entry.options.baidu_paddleocr_vl', { defaultValue: '百度 PaddleOCR-VL' })}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </SettingRow>
       </GroupCard>
 
       {/* 图片识别 */}

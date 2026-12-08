@@ -59,6 +59,10 @@ export function importCommandDepsOf(ctx: Context, registry: QuestionImportCancel
         sources, figures, llm,
         ocr: ctx.get('llmOcrModels') as LlmOcrModels | undefined,
         questionAuthoring: required<LlmQuestionAuthoring>(ctx, 'llmQuestionAuthoring', '题目解析 LLM 服务'),
+        fetch: globalThis.fetch,
+        getSetting: (key) => {
+          try { return ctx.settings.get(key); } catch { return null; }
+        },
         log,
       });
     };
@@ -66,7 +70,8 @@ export function importCommandDepsOf(ctx: Context, registry: QuestionImportCancel
       loadSourceBundle: (content, format, name, cancel) => runner().loadSourceBundle(content, format, name, cancel),
       scoped: (bundle, ranges) => scopedBundle(bundle, ranges),
       resolveAuthoringConfig: modelConfigId => runner().resolveAuthoringConfig(modelConfigId),
-      runDocument: (bundle, config, cancel) => runner().runDocument(bundle, config, cancel),
+      runOcr: (bundle, ocrConfigId, progress, cancel) => runner().runOcr!(bundle, ocrConfigId, progress, cancel),
+      runDocument: (bundle, config, cancel, ocrResult) => runner().runDocument(bundle, config, cancel, ocrResult),
     };
     return {
       db, blobsDir, exams: repos.exams, questions: repos.questions,

@@ -33,6 +33,7 @@ import {
   BookOpen,
 } from '@phosphor-icons/react';
 import { invoke } from '@tauri-apps/api/core';
+import { PRESET_REVIEW_TAGS, loadCustomReviewTags, saveCustomReviewTag } from '@/constants/questionReviewTags';
 import { showGlobalNotification } from '@/components/UnifiedNotification';
 import { LatexText } from '@/components/LatexText';
 import type { Question, QuestionType, Difficulty, QuestionImage, QuestionStructuredData } from '@/api/questionBankApi';
@@ -244,6 +245,7 @@ export const QuestionInlineEditor: React.FC<QuestionInlineEditorProps> = ({
     structured: createStructuredDraft(),
   });
   const [tagInput, setTagInput] = useState('');
+  const [customReviewTags, setCustomReviewTags] = useState<string[]>(() => loadCustomReviewTags());
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [imagePreviewUrls, setImagePreviewUrls] = useState<Record<string, string>>({});
@@ -508,14 +510,41 @@ export const QuestionInlineEditor: React.FC<QuestionInlineEditorProps> = ({
 
   const handleAddTag = useCallback(() => {
     const tag = tagInput.trim();
-    if (tag && !editData.tags.includes(tag)) {
-      setEditData(prev => ({
-        ...prev,
-        tags: [...prev.tags, tag],
-      }));
+    if (tag) {
+      setCustomReviewTags(saveCustomReviewTag(tag));
+      if (!editData.tags.includes(tag)) {
+        setEditData(prev => ({
+          ...prev,
+          tags: [...prev.tags, tag],
+        }));
+      }
       setTagInput('');
     }
   }, [tagInput, editData.tags]);
+
+  const handleToggleQuickTag = useCallback((tag: string) => {
+    setEditData(prev => ({
+      ...prev,
+      tags: prev.tags.includes(tag)
+        ? prev.tags.filter(t => t !== tag)
+        : [...prev.tags, tag],
+    }));
+  }, []);
+
+  const handleCycleImageRole = useCallback((imageId: string) => {
+    const order: Array<NonNullable<QuestionImage['role']>> = ['question', 'explanation', 'option', 'material'];
+    setEditData(prev => ({
+      ...prev,
+      images: prev.images.map(img => {
+        if (img.id !== imageId) return img;
+        const current = (img.role && order.includes(img.role as NonNullable<QuestionImage['role']>))
+          ? (img.role as NonNullable<QuestionImage['role']>)
+          : 'question';
+        const nextRole = order[(order.indexOf(current) + 1) % order.length]!;
+        return { ...img, role: nextRole };
+      }),
+    }));
+  }, []);
 
   const handleRemoveTag = useCallback((tag: string) => {
     setEditData(prev => ({
@@ -1193,6 +1222,26 @@ export const QuestionInlineEditor: React.FC<QuestionInlineEditorProps> = ({
         {/* 标签 */}
         <div className="space-y-1.5">
           <Label className="text-xs">{t('exam_sheet:questionBank.edit.tags')}</Label>
+          <div className="flex flex-wrap items-center gap-1">
+            {Array.from(new Set<string>([...PRESET_REVIEW_TAGS, ...customReviewTags])).map((tag) => {
+              const active = editData.tags.includes(tag);
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => handleToggleQuickTag(tag)}
+                  className={cn(
+                    'inline-flex items-center rounded px-1.5 py-0.5 text-[11px] border transition-colors',
+                    active
+                      ? 'border-primary/40 bg-primary/15 text-primary font-medium'
+                      : 'border-border/50 bg-muted/40 text-muted-foreground hover:bg-muted',
+                  )}
+                >
+                  {tag}
+                </button>
+              );
+            })}
+          </div>
           <div className="flex items-center gap-1.5">
             <Input
               value={tagInput}
@@ -1272,35 +1321,64 @@ export const QuestionInlineEditor: React.FC<QuestionInlineEditorProps> = ({
             </DsButton>
           ) : (
             <div className="flex flex-wrap items-center gap-1.5">
-              {editData.images.map((img) => (
+              {editData.images.map((img) => {
+                const roleLabel =
+                  img.role === 'explanation'
+                    ? '解析图'
+                    : img.role === 'option'
+                      ? '选项图'
+                      : img.role === 'material'
+                        ? '材料图'
+                        : img.role === 'source'
+                          ? '原页图'
+                          : '题干图';
+                return (
                 <div
                   key={img.id}
-                  className="group relative h-14 w-14 rounded-md overflow-hidden border border-border/40 bg-muted/20"
+                  className="flex flex-col items-center gap-1"
                 >
-                  {imagePreviewUrls[img.id] && imagePreviewUrls[img.id] !== 'error' ? (
-                    <img src={imagePreviewUrls[img.id]} alt={img.name} className="w-full h-full object-cover" />
-                  ) : imagePreviewUrls[img.id] === 'error' ? (
-                    <div className="w-full h-full flex items-center justify-center">
-                      <WarningCircle size={16} className="text-muted-foreground" />
+                  <div className="group relative h-14 w-14 rounded-md overflow-hidden border border-border/40 bg-muted/20">
+                    {imagePreviewUrls[img.id] && imagePreviewUrls[img.id] !== 'error' ? (
+                      <img src={imagePreviewUrls[img.id]} alt={img.name} className="w-full h-full object-cover" />
+                    ) : imagePreviewUrls[img.id] === 'error' ? (
+                      <div className="w-full h-full flex items-center justify-center">
+                        <WarningCircle size={16} className="text-muted-foreground" />
+                      </div>
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center">
+                        <CircleNotch size={16} className="animate-spin text-muted-foreground" />
+                      </div>
+                    )}
+                    <div className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-colors flex items-center justify-center">
+                      <DsButton
+                        variant="ghost"
+                        size="sm"
+                        iconOnly
+                        onClick={() => handleRemoveImage(img.id)}
+                        className="w-6 h-6 [@media(pointer:coarse)]:!w-11 [@media(pointer:coarse)]:!h-11 opacity-0 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-opacity text-white hover:text-white hover:bg-[var(--overlay-control-hover)]"
+                      >
+                        <Trash size={12} />
+                      </DsButton>
                     </div>
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center">
-                      <CircleNotch size={16} className="animate-spin text-muted-foreground" />
-                    </div>
-                  )}
-                  <div className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-colors flex items-center justify-center">
-                    <DsButton
-                      variant="ghost"
-                      size="sm"
-                      iconOnly
-                      onClick={() => handleRemoveImage(img.id)}
- className="w-6 h-6 [@media(pointer:coarse)]:!w-11 [@media(pointer:coarse)]:!h-11 opacity-0 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-opacity text-white hover:text-white hover:bg-[var(--overlay-control-hover)]"
-                    >
-                      <Trash size={12} />
-                    </DsButton>
                   </div>
+                  {img.role !== 'source' && (
+                    <button
+                      type="button"
+                      onClick={() => handleCycleImageRole(img.id)}
+                      title="点击切换图片归属（题干图 / 解析图 / 选项图 / 材料图）"
+                      className={cn(
+                        'rounded px-1 py-0.5 text-[10px] border transition-colors',
+                        img.role === 'explanation'
+                          ? 'border-info/40 bg-info/15 text-info'
+                          : 'border-border/50 bg-muted/40 text-muted-foreground hover:bg-muted',
+                      )}
+                    >
+                      {roleLabel}
+                    </button>
+                  )}
                 </div>
-              ))}
+                );
+              })}
               {editData.images.length < MAX_IMAGES && (
                 <DsButton
                   variant="ghost"

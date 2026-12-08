@@ -228,6 +228,7 @@ export const PROVIDER_DEFAULT_BASE_URL: Readonly<Record<string, string>> = {
   moonshot: 'https://api.moonshot.cn/v1',
   mimo: 'https://api.xiaomimimo.com/v1',
   ernie: 'https://qianfan.baidubce.com/v2',
+  baidu_ocr: 'https://aip.baidubce.com/rest/2.0/brain/online/v2/paddle-vl-parser/task',
   siliconflow: 'https://api.siliconflow.cn/v1',
   nvidia: 'https://integrate.api.nvidia.com/v1',
   openrouter: 'https://openrouter.ai/api/v1',
@@ -317,6 +318,9 @@ export const inferProviderTypeFromBaseUrl = (baseUrl?: string | null): string | 
   }
   if (hostname === 'qianfan.baidubce.com') {
     return 'ernie';
+  }
+  if (hostname === 'aip.baidubce.com') {
+    return 'baidu_ocr';
   }
   if (hostname === 'api.mistral.ai') {
     return 'mistral';

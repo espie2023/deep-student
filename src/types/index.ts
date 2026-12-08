@@ -451,7 +451,8 @@ export type ApiProtocol =
   | 'openai_chat_completions'
   | 'openai_responses'
   | 'google_generate_content'
-  | 'anthropic_messages';
+  | 'anthropic_messages'
+  | 'baidu_paddleocr_vl';
 
 // ============================================================================
 // System Settings Types

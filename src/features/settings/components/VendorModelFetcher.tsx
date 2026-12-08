@@ -24,7 +24,8 @@ import type { VendorConfig } from '@/types';
 
 /** Codex OAuth requires a native authenticated transport, not the generic API-key fetcher. */
 export function supportsModelFetching(providerType?: string | null): boolean {
-  return providerType?.trim().toLowerCase() !== 'openai_codex';
+  const normalized = providerType?.trim().toLowerCase();
+  return normalized !== 'openai_codex' && normalized !== 'baidu_ocr';
 }
 
 interface VendorModelFetcherProps {

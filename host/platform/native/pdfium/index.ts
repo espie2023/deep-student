@@ -32,16 +32,45 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const isAsciiOnly = (value: string): boolean => {
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 0xff) return false;
+  }
+  return true;
+};
+
+async function withAsciiSafeEnv<T>(action: () => Promise<T>): Promise<T> {
+  const hidden: Array<[string, string | undefined]> = [];
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!isAsciiOnly(key) || (value !== undefined && !isAsciiOnly(value))) {
+      hidden.push([key, value]);
+      delete process.env[key];
+    }
+  }
+  try {
+    return await action();
+  } finally {
+    for (const [key, value] of hidden) {
+      if (value !== undefined) process.env[key] = value;
+    }
+  }
+}
+
 function loadPdfium(): Promise<WrappedPdfiumModule> {
   if (pdfiumPromise === null) {
-    // Rust OnceLock caches failures as well as successful initialization.
-    pdfiumPromise = Promise.resolve().then(() => {
+    pdfiumPromise = withAsciiSafeEnv(async () => {
       const require = createRequire(import.meta.url);
       const wasmPath = require.resolve('@embedpdf/pdfium/pdfium.wasm');
-      return init({ wasmBinary: readFileSync(wasmPath) });
-    }).then((module) => {
+      const module = await init({
+        wasmBinary: readFileSync(wasmPath),
+        thisProgram: 'deep-student',
+      } as Parameters<typeof init>[0]);
       module.PDFiumExt_Init();
       return module;
+    }).catch((error) => {
+      pdfiumPromise = null;
+      logSink?.(`[Pdfium] Init failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+      throw error;
     });
   }
   return pdfiumPromise;
@@ -80,17 +109,30 @@ function utf16(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('utf16le');
 }
 
-async function openDocument(bytes: Uint8Array, password: string | null | undefined): Promise<PdfiumDocument> {
+async function openDocument(bytes: Uint8Array, password: string | null | undefined, retried = false): Promise<PdfiumDocument> {
   if (bytes.length === 0) throw new PdfiumError('PDF document load failed (empty input)');
-  const module = await loadPdfium();
-  // Emscripten may grow (and replace) the heap during any PDFium call, so never
-  // cache HEAPU8 across allocations or library calls.
+  let module!: WrappedPdfiumModule;
   const heap = (): Uint8Array => (module.pdfium as unknown as { HEAPU8: Uint8Array }).HEAPU8;
-  const dataPointer = module.pdfium.wasmExports.malloc(bytes.length);
-  if (dataPointer === 0) throw new PdfiumError('PDF document load failed (out of memory)');
-  heap().set(bytes, dataPointer);
-  // PDFium keeps the memory buffer alive for the lifetime of the document.
-  const document = module.FPDF_LoadMemDocument64(dataPointer, bytes.length, password ?? '');
+  let dataPointer = 0;
+  let document = 0;
+  try {
+    module = await loadPdfium();
+    // Emscripten may grow (and replace) the heap during any PDFium call, so never
+    // cache HEAPU8 across allocations or library calls.
+    dataPointer = module.pdfium.wasmExports.malloc(bytes.length);
+    if (dataPointer === 0) throw new PdfiumError('PDF document load failed (out of memory)');
+    heap().set(bytes, dataPointer);
+    // PDFium keeps the memory buffer alive for the lifetime of the document.
+    document = module.FPDF_LoadMemDocument64(dataPointer, bytes.length, password ?? '');
+  } catch (error) {
+    const msg = errorText(error);
+    logSink?.(`[Pdfium] openDocument threw: ${error instanceof Error ? error.stack ?? msg : msg}`);
+    if (!retried && msg.includes('Aborted')) {
+      pdfiumPromise = null;
+      return openDocument(bytes, password, true);
+    }
+    throw error;
+  }
   if (document === 0) {
     module.pdfium.wasmExports.free(dataPointer);
     throw new PdfiumError(describeLoadError(module), loadErrorCode(module));

@@ -7,6 +7,7 @@ import { buildOcrRuntimeCandidates, decodeOcrModels, encodeOcrModels, inferEngin
   inspectFreeTextOcrAvailableFromSettings, isDedicatedOcr, isDiscontinuedOcrModel, parseOcrEngine,
   validateModelForEngine, type OcrModelConfig, type OcrRuntimeCandidate, type OcrTaskType } from './ocr_runtime.ts';
 import { logDebug, logInfo, logWarn } from './logging.ts';
+import { isBaiduPaddleOcrVlConfig } from './baidu_ocr_api.ts';
 
 /** ocr_models.rs:11–73; println in Rust is routed to the plugin logger. */
 export function migratePaddleOcrModels(models: OcrModelConfig[]): boolean {
@@ -155,6 +156,19 @@ export function createOcrModelsService(settings: SettingsStore, llm: LLMManager,
       const result = (await candidates(task, false)).flatMap(candidate => candidate.kind === 'remote'
         ? [[candidate.config, candidate.engineType] as const] : []);
       result.sort((a, b) => (Number(isDedicatedOcr(a[1])) - Number(isDedicatedOcr(b[1]))) * (task === 'FreeText' ? -1 : 1));
+      if (task === 'Structured' && setting('ocr.exam_sheet_entry_mode') === 'baidu_paddleocr_vl') {
+        const baiduIdx = result.findIndex(([cfg]) => isBaiduPaddleOcrVlConfig(cfg));
+        if (baiduIdx > 0) {
+          const [baiduEntry] = result.splice(baiduIdx, 1);
+          result.unshift(baiduEntry!);
+        } else if (baiduIdx === -1) {
+          const configs = await llm.getApiConfigs().catch(() => []);
+          const baiduCfg = configs.find(cfg => cfg.enabled && isBaiduPaddleOcrVlConfig(cfg));
+          if (baiduCfg) {
+            result.unshift([baiduCfg, 'paddle_ocr_vl']);
+          }
+        }
+      }
       logDebug(`[OCR] 引擎优先级（${task}）: ${result.map(([config, engine], i) => `#${i} ${ocrEngineDisplayName(engine)}(${config.model})`).join(' → ')}`);
       return result;
     },

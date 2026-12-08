@@ -11,6 +11,7 @@ import { effectiveMaxTokens } from './generation.ts';
 import { createLlmStreamingService } from './streaming_service.ts';
 import { defaultSingleShotOptions } from './single_shot_stream.ts';
 import { recognizeDeepseekPage } from './deepseek_ocr_api.ts';
+import { isBaiduPaddleOcrVlConfig, recognizeBaiduPaddlePage } from './baidu_ocr_api.ts';
 
 export type JsonObject = { [key: string]: unknown };
 
@@ -24,6 +25,7 @@ export interface PreparedOcrRequest {
   requestBody: JsonObject;
   isCodex: boolean;
   deepseekImage?: string;
+  baiduImage?: string;
 }
 
 export type OcrOutcome = { ok: true; value: string } | { ok: false; error: string };
@@ -137,6 +139,16 @@ async function streamOcrCompletion(
   try {
     if (request.deepseekImage !== undefined) return await recognizeDeepseekPage(transport.fetch,
       request.apiKey, request.deepseekImage, 'text_recognition', signal);
+    if (request.baiduImage !== undefined || isBaiduPaddleOcrVlConfig(request.config)) {
+      return await recognizeBaiduPaddlePage(
+        transport.fetch,
+        request.config,
+        request.apiKey,
+        request.baiduImage ?? '',
+        'text_recognition',
+        { signal },
+      );
+    }
     const result = await createLlmStreamingService(
       transport.adapters, transport.fetch, transport.codex, transport.usage,
     ).singleShotCompletion(

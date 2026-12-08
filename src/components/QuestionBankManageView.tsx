@@ -49,12 +49,15 @@ import {
   Tag,
   Warning,
   ClockCounterClockwise,
+  PencilSimple,
 } from '@phosphor-icons/react';
 import { useTranslation } from 'react-i18next';
 import type { Question, QuestionStatus, Difficulty, QuestionType } from '@/api/questionBankApi';
 import { Skeleton } from '@/components/ui/shad/Skeleton';
 import { getQuestionTypeMeta, QUESTION_TYPE_ORDER } from './questionTypeMeta';
 import { isComposingKeyEvent } from '@/utils/isComposingKeyEvent';
+import { PRESET_REVIEW_TAGS, loadCustomReviewTags, saveCustomReviewTag } from '@/constants/questionReviewTags';
+import { QuestionInlineEditor } from './QuestionInlineEditor';
 
 interface QuestionBankManageViewProps {
   questions: Question[];
@@ -71,6 +74,8 @@ interface QuestionBankManageViewProps {
   onBatchUpdateTags?: (questionIds: string[], op: { add?: string[]; remove?: string[] }) => Promise<void>;
   onViewDetail?: (question: Question) => void;
   onViewHistory?: (questionId: string) => void;
+  examId?: string;
+  onQuestionUpdated?: () => void | Promise<void>;
   onFilterChange?: (filters: QuestionFilters) => void;
   /** CSV 导入按钮点击回调 */
   onCsvImport?: () => void;
@@ -140,6 +145,8 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
   onBatchUpdateTags,
   onViewDetail,
   onViewHistory,
+  examId,
+  onQuestionUpdated,
   onFilterChange,
   onCsvImport,
   onCsvExport,
@@ -156,6 +163,8 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   // 移动端卡片操作区行内展开的题目 id（一次只展开一张卡）
   const [expandedActionId, setExpandedActionId] = useState<string | null>(null);
+  const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
+  const editingQuestion = editingQuestionId ? questions.find((q) => q.id === editingQuestionId) ?? null : null;
   
   // 内联二次确认状态（吸底确认条，桌面/移动端统一，不用模态框）
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -167,6 +176,7 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
   // 批量改难度 / 改标签 的内联面板（吸底展开，不用弹窗）
   const [batchPanel, setBatchPanel] = useState<'difficulty' | 'tags' | null>(null);
   const [batchTagInput, setBatchTagInput] = useState('');
+  const [customReviewTags, setCustomReviewTags] = useState<string[]>(() => loadCustomReviewTags());
 
   // 搜索防抖：输入即时回显，静默 250ms 后才通知父级发起请求
   const searchTimerRef = useRef<number | null>(null);
@@ -385,6 +395,9 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
     setActionLoading('tags');
     try {
       await onBatchUpdateTags(ids, op === 'add' ? { add: [tag] } : { remove: [tag] });
+      if (op === 'add' && !PRESET_REVIEW_TAGS.includes(tag as (typeof PRESET_REVIEW_TAGS)[number])) {
+        setCustomReviewTags(saveCustomReviewTag(tag));
+      }
       showGlobalNotification('success', t('learningHub:exam.library.tagsUpdated', { count: ids.length }));
       setBatchTagInput('');
       setBatchPanel(null);
@@ -534,6 +547,31 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
             </div>
           )}
           
+          {/* 人工标签快捷筛选（常显） */}
+          <div className="flex items-center gap-1 flex-shrink-0">
+            {PRESET_REVIEW_TAGS.map((tag) => {
+              const active = filters.tags?.[0] === tag;
+              return (
+                <DsButton
+                  key={`manage-review-tag-${tag}`}
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => handleFilterChange('tags', active ? undefined : [tag])}
+                  className={cn(
+                    '!h-auto !px-2 !py-1.5 [@media(pointer:coarse)]:!min-h-[44px] text-xs',
+                    active
+                      ? 'bg-primary/15 text-primary font-medium'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-[var(--interactive-hover)]',
+                  )}
+                  aria-pressed={active}
+                >
+                  <Tag size={12} />
+                  <span>{tag}</span>
+                </DsButton>
+              );
+            })}
+          </div>
+
           <DsButton variant="ghost" size="sm" onClick={() => setShowFilters(!showFilters)} className={cn('!h-auto !px-2.5 !py-1.5 [@media(pointer:coarse)]:!min-h-[44px] text-xs', showFilters ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-[var(--interactive-hover)]')}>
             <Funnel size={14} />
             {t('common:actions.filter')}
@@ -587,9 +625,69 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
                 </DsButton>
               ))}
             </div>
+            {/* 标签筛选（含预置人工标签与题目现有标签） */}
+            {(() => {
+              const allTags = Array.from(
+                new Set<string>([
+                  ...PRESET_REVIEW_TAGS,
+                  ...questions.flatMap((q) => q.tags ?? []).map((t) => t.trim()).filter(Boolean),
+                  ...(filters.tags ?? []),
+                ]),
+              );
+              if (allTags.length === 0) return null;
+              return (
+                <div className="flex flex-wrap items-center gap-0.5 p-0.5 rounded-md bg-muted/30">
+                  <DsButton
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleFilterChange('tags', undefined)}
+                    className={cn(
+                      'ui-state-colors !h-auto !px-2 !py-1 [@media(pointer:coarse)]:!min-h-[44px] text-xs',
+                      !filters.tags?.length ? 'bg-background shadow-sm font-medium' : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    全部标签
+                  </DsButton>
+                  {allTags.map((tag) => {
+                    const active = filters.tags?.[0] === tag;
+                    return (
+                      <DsButton
+                        key={`filter-tag-${tag}`}
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleFilterChange('tags', active ? undefined : [tag])}
+                        className={cn(
+                          'ui-state-colors !h-auto !px-2 !py-1 [@media(pointer:coarse)]:!min-h-[44px] text-xs',
+                          active ? 'bg-background shadow-sm font-medium text-primary' : 'text-muted-foreground hover:text-foreground',
+                        )}
+                        aria-pressed={active}
+                      >
+                        {tag}
+                      </DsButton>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
         )}
       </div>
+
+      {/* 行内题目编辑器（从管理列表点击「编辑」展开） */}
+      {editingQuestion && (
+        <div className="flex-shrink-0 border-b border-border/40 bg-muted/15 p-3 max-h-[65vh] overflow-y-auto">
+          <QuestionInlineEditor
+            question={editingQuestion}
+            mode="edit"
+            examId={examId}
+            onSave={async () => {
+              await onQuestionUpdated?.();
+              setEditingQuestionId(null);
+            }}
+            onCancel={() => setEditingQuestionId(null)}
+          />
+        </div>
+      )}
 
       {/* 表格 */}
       <CustomScrollArea className="min-h-0 flex-1" orientation="both">
@@ -764,6 +862,17 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
                       className="mt-2 grid grid-cols-4 gap-1 border-t border-border/40 pt-2"
                       onClick={(e) => e.stopPropagation()}
                     >
+                      {onQuestionUpdated && (
+                        <DsButton
+                          variant="ghost"
+                          size="sm"
+                          className="!h-11 flex-col gap-0.5 px-1 text-[10px] text-muted-foreground"
+                          onClick={() => { setExpandedActionId(null); setEditingQuestionId(q.id); }}
+                        >
+                          <PencilSimple size={16} />
+                          编辑
+                        </DsButton>
+                      )}
                       <DsButton
                         variant="ghost"
                         size="sm"
@@ -858,16 +967,40 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
                     {q.questionLabel || q.cardId}
                   </TableCell>
                   <TableCell>
-                    <div className="flex items-center gap-2">
-                      <span className="line-clamp-2 text-sm text-foreground/85">
-                        {q.content.slice(0, 100)}
-                        {q.content.length > 100 && '...'}
-                      </span>
-                      {q.isCorrect === true && (
-                        <CheckCircle size={15} className="text-success flex-shrink-0" />
-                      )}
-                      {q.isCorrect === false && (
-                        <XCircle size={15} className="text-destructive flex-shrink-0" />
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="line-clamp-2 text-sm text-foreground/85">
+                          {q.content.slice(0, 100)}
+                          {q.content.length > 100 && '...'}
+                        </span>
+                        {q.isCorrect === true && (
+                          <CheckCircle size={15} className="text-success flex-shrink-0" />
+                        )}
+                        {q.isCorrect === false && (
+                          <XCircle size={15} className="text-destructive flex-shrink-0" />
+                        )}
+                      </div>
+                      {q.tags && q.tags.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {q.tags.map((tag) => {
+                            const isReviewTag =
+                              PRESET_REVIEW_TAGS.includes(tag as (typeof PRESET_REVIEW_TAGS)[number]) ||
+                              tag === '待核对';
+                            return (
+                              <span
+                                key={tag}
+                                className={cn(
+                                  'rounded px-1.5 py-0.5 text-[11px] leading-none',
+                                  isReviewTag
+                                    ? 'border border-warning/30 bg-warning/15 font-medium text-warning'
+                                    : 'bg-muted text-muted-foreground'
+                                )}
+                              >
+                                {tag}
+                              </span>
+                            );
+                          })}
+                        </div>
                       )}
                     </div>
                   </TableCell>
@@ -895,6 +1028,20 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
                     {q.correctCount}/{q.attemptCount}
                   </TableCell>
                   <TableCell onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center gap-1">
+                    {onQuestionUpdated && (
+                      <DsButton
+                        variant="ghost"
+                        iconOnly
+                        size="sm"
+                        title="编辑题目"
+                        aria-label="编辑题目"
+                        className="w-8 h-8 [@media(pointer:coarse)]:!h-11 [@media(pointer:coarse)]:!w-11 text-muted-foreground hover:text-foreground"
+                        onClick={() => setEditingQuestionId(editingQuestionId === q.id ? null : q.id)}
+                      >
+                        <PencilSimple size={15} />
+                      </DsButton>
+                    )}
                     <AppMenu>
                       <AppMenuTrigger asChild>
                         <DsButton variant="ghost" iconOnly size="sm" className="w-8 h-8 [@media(pointer:coarse)]:!h-11 [@media(pointer:coarse)]:!w-11 [@media(pointer:coarse)]:-m-1.5" aria-label={t('common:more')}>
@@ -902,6 +1049,14 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
                         </DsButton>
                       </AppMenuTrigger>
                       <AppMenuContent align="end" width={160}>
+                        {onQuestionUpdated && (
+                          <AppMenuItem
+                            onClick={() => setEditingQuestionId(q.id)}
+                            icon={<PencilSimple size={16} />}
+                          >
+                            编辑题目
+                          </AppMenuItem>
+                        )}
                         <AppMenuItem
                           onClick={() => onViewHistory?.(q.id)}
                           icon={<ClockCounterClockwise size={16} />}
@@ -936,6 +1091,7 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
                         </AppMenuItem>
                       </AppMenuContent>
                     </AppMenu>
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}
@@ -1054,50 +1210,79 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
               </DsButton>
             </div>
           ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-muted-foreground">
-                {t('learningHub:exam.library.applyToSelected', { count: selectedIds.size })}
-              </span>
-              <Input
-                value={batchTagInput}
-                onChange={(e) => setBatchTagInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (isComposingKeyEvent(e)) return;
-                  if (e.key === 'Enter' && batchTagInput.trim()) {
-                    e.preventDefault();
-                    void handleBatchTags('add');
-                  }
-                }}
-                placeholder={t('learningHub:exam.library.batchAddTagPlaceholder')}
-                className="h-8 [@media(pointer:coarse)]:!h-11 w-40 flex-1 min-w-[8rem] bg-background text-sm [@media(pointer:coarse)]:text-base"
-              />
-              <DsButton
-                variant="ghost"
-                size="sm"
-                disabled={!batchTagInput.trim() || actionLoading === 'tags'}
-                onClick={() => void handleBatchTags('add')}
-                className="!h-8 !px-2.5 [@media(pointer:coarse)]:!min-h-[44px] text-xs text-primary hover:bg-primary/10"
-              >
-                {actionLoading === 'tags' ? <CircleNotch size={12} className="animate-spin" /> : null}
-                {t('learningHub:exam.library.batchTagAdd')}
-              </DsButton>
-              <DsButton
-                variant="ghost"
-                size="sm"
-                disabled={!batchTagInput.trim() || actionLoading === 'tags'}
-                onClick={() => void handleBatchTags('remove')}
-                className="!h-8 !px-2.5 [@media(pointer:coarse)]:!min-h-[44px] text-xs text-warning hover:bg-warning/10"
-              >
-                {t('learningHub:exam.library.batchTagRemove')}
-              </DsButton>
-              <DsButton
-                variant="ghost"
-                size="sm"
-                onClick={() => { setBatchPanel(null); setBatchTagInput(''); }}
-                className="!h-8 !px-2 [@media(pointer:coarse)]:!min-h-[44px] text-xs text-muted-foreground hover:text-foreground"
-              >
-                {t('common:cancel')}
-              </DsButton>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs text-muted-foreground">快速选择标签：</span>
+                {Array.from(
+                  new Set([
+                    ...PRESET_REVIEW_TAGS,
+                    ...customReviewTags,
+                    ...questions.flatMap((q) => q.tags ?? []).map((tag) => tag.trim()).filter(Boolean),
+                  ])
+                ).map((tag) => {
+                  const selected = batchTagInput.trim() === tag;
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setBatchTagInput(tag)}
+                      className={cn(
+                        'rounded-md border px-2 py-0.5 text-xs transition-colors',
+                        selected
+                          ? 'border-primary/50 bg-primary/15 font-medium text-primary'
+                          : 'border-border/60 bg-background text-muted-foreground hover:border-border hover:text-foreground'
+                      )}
+                    >
+                      {tag}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted-foreground">
+                  {t('learningHub:exam.library.applyToSelected', { count: selectedIds.size })}
+                </span>
+                <Input
+                  value={batchTagInput}
+                  onChange={(e) => setBatchTagInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (isComposingKeyEvent(e)) return;
+                    if (e.key === 'Enter' && batchTagInput.trim()) {
+                      e.preventDefault();
+                      void handleBatchTags('add');
+                    }
+                  }}
+                  placeholder={t('learningHub:exam.library.batchAddTagPlaceholder')}
+                  className="h-8 [@media(pointer:coarse)]:!h-11 w-40 flex-1 min-w-[8rem] bg-background text-sm [@media(pointer:coarse)]:text-base"
+                />
+                <DsButton
+                  variant="ghost"
+                  size="sm"
+                  disabled={!batchTagInput.trim() || actionLoading === 'tags'}
+                  onClick={() => void handleBatchTags('add')}
+                  className="!h-8 !px-2.5 [@media(pointer:coarse)]:!min-h-[44px] text-xs text-primary hover:bg-primary/10"
+                >
+                  {actionLoading === 'tags' ? <CircleNotch size={12} className="animate-spin" /> : null}
+                  {t('learningHub:exam.library.batchTagAdd')}
+                </DsButton>
+                <DsButton
+                  variant="ghost"
+                  size="sm"
+                  disabled={!batchTagInput.trim() || actionLoading === 'tags'}
+                  onClick={() => void handleBatchTags('remove')}
+                  className="!h-8 !px-2.5 [@media(pointer:coarse)]:!min-h-[44px] text-xs text-warning hover:bg-warning/10"
+                >
+                  {t('learningHub:exam.library.batchTagRemove')}
+                </DsButton>
+                <DsButton
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => { setBatchPanel(null); setBatchTagInput(''); }}
+                  className="!h-8 !px-2 [@media(pointer:coarse)]:!min-h-[44px] text-xs text-muted-foreground hover:text-foreground"
+                >
+                  {t('common:cancel')}
+                </DsButton>
+              </div>
             </div>
           )}
         </div>

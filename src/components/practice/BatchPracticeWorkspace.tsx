@@ -1206,7 +1206,7 @@ export default function BatchPracticeWorkspace({
               <MarkdownRenderer content={question.content} />
             </div>
             {(current.images ?? [])
-              .filter((image) => image.role !== 'source')
+              .filter((image) => image.role !== 'source' && image.role !== 'explanation')
               .map((image) =>
                 images[image.id] && images[image.id] !== 'error' ? (
                   <img
@@ -1400,6 +1400,8 @@ export default function BatchPracticeWorkspace({
                   key={`${attempt.id}:${question.id}`}
                   questionId={question.id}
                   explanation={question.explanation}
+                  explanationImages={(current.images ?? []).filter((image) => image.role === 'explanation')}
+                  imageUrls={images}
                   aiFeedback={aiFeedback[question.id]}
                   defaultExpanded
                   allowExplanationWrite={true}

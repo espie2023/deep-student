@@ -45,6 +45,7 @@ export interface ImportRequest {
   session_id: string | null;
   folder_id: string | null;
   model_config_id: string | null;
+  ocr_config_id?: string | null;
   /** Visual-First 架构下忽略，保留兼容性。 */
   pdf_prefer_ocr: boolean | null;
   source_ranges: SourceRange[];
@@ -78,11 +79,27 @@ export type ProgressSink = ((event: QuestionImportProgress) => void) | null;
  * 生产实现见 `question-import-runner.ts`（`load_source_bundle_cancellable` / `SourceBundle::scoped` /
  * `resolve_question_authoring_config` / `run_document`）。
  */
+export interface OcrBundleResult {
+  id: string;
+  name: string;
+  model: string;
+  pagesText?: Array<{
+    source_id: string;
+    page: number;
+    text: string;
+    figures?: Array<{ bbox: [number, number, number, number]; type: string; description?: string }>;
+  }>;
+  evidenceContent?: string;
+  jsonMode?: boolean;
+}
+
 export interface DocumentAuthoring {
   loadSourceBundle(content: string, format: string, name: string, cancel: AbortSignal | null): Promise<SourceBundle>;
   scoped(bundle: SourceBundle, ranges: readonly SourceRange[]): SourceBundle;
   resolveAuthoringConfig(modelConfigId: string | null): Promise<ApiConfig>;
-  runDocument(bundle: SourceBundle, config: ApiConfig, cancel: AbortSignal | null):
+  runOcr?(bundle: SourceBundle, ocrConfigId: string | null, progress: ProgressSink, cancel: AbortSignal | null):
+    Promise<OcrBundleResult | null>;
+  runDocument(bundle: SourceBundle, config: ApiConfig, cancel: AbortSignal | null, ocrResult?: OcrBundleResult | null):
     Promise<[QuestionDocument, JsonObject]>;
 }
 
@@ -436,12 +453,21 @@ export async function prepareDocument(host: ImportServiceHost, request: ImportRe
     });
     send(progress, { type: 'SessionCreated', session_id: session, name: qbankName, total_chunks: 1 });
     preparedSession = session;
+    let ocrResult: OcrBundleResult | null = null;
+    if (bundle.pages.length > 0 && host.documents.runOcr) {
+      ocrResult = await run.step(
+        host.documents.runOcr(bundle, request.ocr_config_id ?? null, progress, run.cancel),
+      );
+    }
     send(progress, {
       type: 'Preprocessing', stage: 'understanding_document',
-      message: `正在使用 ${config.name} 理解完整材料...`, percent: 25,
+      message: ocrResult
+        ? `正在使用 ${config.name} 解析题目结构...`
+        : `正在使用 ${config.name} 理解完整材料...`,
+      percent: ocrResult ? 50 : 25,
     });
     try {
-      [document, metadata] = await run.step(host.documents.runDocument(bundle, config, run.cancel));
+      [document, metadata] = await run.step(host.documents.runDocument(bundle, config, run.cancel, ocrResult));
     } catch (error) {
       if (!run.cancelled) {
         // `let _ = update_import_state(...)`：记录失败原因，写入失败被忽略。
@@ -601,7 +627,7 @@ export async function draftResponse(sessions: ExamSheetSessionService, result: I
 /** IPC `ImportQuestionBankRequest`（commands.rs:1011，全部可选字段 `#[serde(default)]`）→ `ImportRequest`。 */
 export function importRequestOf(request: {
   content: string; format: string; name?: string | null; folder_id?: string | null; session_id?: string | null;
-  model_config_id?: string | null; pdf_prefer_ocr?: boolean | null; source_ranges?: SourceRange[];
+  model_config_id?: string | null; ocr_config_id?: string | null; pdf_prefer_ocr?: boolean | null; source_ranges?: SourceRange[];
 }): ImportRequest {
   return {
     content: request.content,
@@ -610,6 +636,7 @@ export function importRequestOf(request: {
     session_id: request.session_id ?? null,
     folder_id: request.folder_id ?? null,
     model_config_id: request.model_config_id ?? null,
+    ocr_config_id: request.ocr_config_id ?? null,
     pdf_prefer_ocr: request.pdf_prefer_ocr ?? null,
     source_ranges: request.source_ranges ?? [],
   };

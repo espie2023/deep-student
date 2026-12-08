@@ -312,7 +312,13 @@ export function commitDraftRows(db: SqlExecutor, draft: AuthoringDraft, selected
       'SELECT id, deleted_at, provenance_json FROM questions WHERE exam_id = ?1 AND source_key = ?2',
       [draft.exam_id, key]);
     if (row === undefined) continue;
-    if (row.deleted_at !== null) conflict('该来源题目曾被删除，请明确恢复而非重复导入');
+    if (row.deleted_at !== null) {
+      db.run(
+        'UPDATE questions SET source_key = NULL, updated_at = ?1, local_version = local_version + 1 WHERE id = ?2',
+        [stamp, row.id],
+      );
+      continue;
+    }
     // qbank_authoring_service.rs:392: unparsable provenance reads as Null (`.ok()`), not an error.
     let old: JsonValue = null;
     if (row.provenance_json !== null) {

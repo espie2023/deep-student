@@ -31,6 +31,13 @@ export {
 } from './src/protocol.ts';
 export { AUTH_MODE_OPENAI_CODEX_OAUTH, AUTH_MODE_NONE } from './src/protocol.ts';
 export {
+  isBaiduPaddleOcrVlConfig,
+  recognizeBaiduPaddlePage,
+  recognizeBaiduPaddlePageWithFigures,
+  type BaiduExtractedFigure,
+  type BaiduPageRichResult,
+} from './src/baidu_ocr_api.ts';
+export {
   computeReasoningStateScope, canReplayReasoningState, sanitizeHistoryReasoningForTarget,
   pickCanonicalReasoningText, deduplicateReasoningChunks,
 } from './src/reasoning_state_scope.ts';

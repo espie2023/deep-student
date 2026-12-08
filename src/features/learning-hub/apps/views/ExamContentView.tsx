@@ -4,7 +4,6 @@ import {
   WarningCircle,
   ArrowClockwise,
   Tag,
-  GearSix,
   ChartBar,
   Star,
   XCircle,
@@ -137,14 +136,13 @@ const ExamContentView: React.FC<ContentViewProps> = ({
   const setBatchFlush = useCallback((flush: (() => Promise<void>) | null) => { batchFlushRef.current = flush; }, []);
   const sm2DueCount = useExamDueReviewCount(sessionId);
 
-  // 二级视图（收纳进 Tab 栏「更多」菜单）：错题 / 复习 / 收藏 / 知识点 / 统计 / 管理
+  // 二级视图（收纳进 Tab 栏「更多」菜单）：错题 / 复习 / 收藏 / 知识点 / 统计
   const secondaryTabs = useMemo(() => ([
     { mode: 'review' as ViewMode, label: t('learningHub:exam.tab.wrongAnswers'), icon: XCircle, badge: stats?.review ?? 0 },
     { mode: 'sm2' as ViewMode, label: t('review:title'), icon: ClockCounterClockwise, badge: sm2DueCount },
     { mode: 'favorites' as ViewMode, label: t('learningHub:exam.tab.favorites'), icon: Star, badge: 0 },
     { mode: 'tags' as ViewMode, label: t('learningHub:exam.tab.topics'), icon: Tag, badge: 0 },
     { mode: 'stats' as ViewMode, label: t('learningHub:exam.tab.stats'), icon: ChartBar, badge: 0 },
-    { mode: 'manage' as ViewMode, label: t('learningHub:exam.tab.manage'), icon: GearSix, badge: 0 },
   ]), [t, stats?.review, sm2DueCount]);
 
   // 专注模式（从 Store 获取 — 全局 UI 偏好，不需要本地化）
@@ -186,6 +184,12 @@ const ExamContentView: React.FC<ContentViewProps> = ({
   useEffect(() => setGroupPracticeIds(null), [sessionId]);
   // 只读浏览（#466）的当前题：按 id 记忆，独立于做题进度（currentIndex），看答案不挪动练习位置
   const [browseQuestionId, setBrowseQuestionId] = useState<string | null>(null);
+  const [browseFilterIds, setBrowseFilterIds] = useState<string[] | null>(null);
+  const [browseReturnMode, setBrowseReturnMode] = useState<'list' | 'manage'>('list');
+  useEffect(() => {
+    setBrowseFilterIds(null);
+    setBrowseReturnMode('list');
+  }, [sessionId]);
   const [selectedTag, setSelectedTag] = useState<string>('');
   const [showExportDialog, setShowExportDialog] = useState(false);
   const [showHistoryDialog, setShowHistoryDialog] = useState(false);
@@ -565,18 +569,12 @@ const ExamContentView: React.FC<ContentViewProps> = ({
   const handleViewAnswer = useCallback((index: number) => {
     const target = questions[index];
     if (!target) return;
-    requestViewMode('browse', () => setBrowseQuestionId(target.id));
+    requestViewMode('browse', () => {
+      setBrowseFilterIds(null);
+      setBrowseReturnMode('list');
+      setBrowseQuestionId(target.id);
+    });
   }, [questions, requestViewMode]);
-
-  // 管理视图的「查看详情」= 只读查看，而不是开始做题
-  const handleViewQuestionDetail = useCallback((question: Question) => {
-    const index = questions.findIndex((candidate) => candidate.id === question.id);
-    if (index >= 0) {
-      handleViewAnswer(index);
-      return;
-    }
-    showGlobalNotification('warning', t('learningHub:exam.controlHints.questionNotFound'));
-  }, [handleViewAnswer, questions, t]);
 
   const handleHistoryOpenChange = useCallback((open: boolean) => {
     setShowHistoryDialog(open);
@@ -742,16 +740,39 @@ const ExamContentView: React.FC<ContentViewProps> = ({
     requestQuestionNavigation(() => handlePracticeNavigate(index));
   }, [handlePracticeNavigate, requestQuestionNavigation]);
 
-  // 浏览模式按全量题目顺序翻看；记忆的题被删后回到第一题
+  const browseQuestions = useMemo(() => {
+    if (!browseFilterIds) return questions;
+    const byId = new Map(questions.map((q) => [q.id, q]));
+    return browseFilterIds
+      .map((id) => byId.get(id))
+      .filter((q): q is Question => Boolean(q));
+  }, [browseFilterIds, questions]);
+
+  // 管理视图的「查看详情」= 只读查看，且保留当前筛选后的题目队列以支持逐题编辑/校对
+  const handleViewQuestionDetail = useCallback((question: Question) => {
+    const existsInAll = questions.some((candidate) => candidate.id === question.id);
+    if (!existsInAll) {
+      showGlobalNotification('warning', t('learningHub:exam.controlHints.questionNotFound'));
+      return;
+    }
+    const filteredIds = manageQuestions.map((q) => q.id);
+    requestViewMode('browse', () => {
+      setBrowseFilterIds(filteredIds.includes(question.id) ? filteredIds : null);
+      setBrowseReturnMode('manage');
+      setBrowseQuestionId(question.id);
+    });
+  }, [manageQuestions, questions, requestViewMode, t]);
+
+  // 浏览模式按当前队列（全量或管理筛选快照）顺序翻看；记忆的题被删后回到第一题
   const browseIndex = useMemo(() => {
-    const idx = browseQuestionId ? questions.findIndex((q) => q.id === browseQuestionId) : -1;
+    const idx = browseQuestionId ? browseQuestions.findIndex((q) => q.id === browseQuestionId) : -1;
     return idx >= 0 ? idx : 0;
-  }, [browseQuestionId, questions]);
+  }, [browseQuestionId, browseQuestions]);
 
   const handleBrowseNavigate = useCallback((index: number) => {
-    const target = questions[index];
+    const target = browseQuestions[index];
     if (target) setBrowseQuestionId(target.id);
-  }, [questions]);
+  }, [browseQuestions]);
 
   const handlePracticeFromBrowse = useCallback((questionId: string) => {
     const index = questions.findIndex((q) => q.id === questionId);
@@ -1187,13 +1208,13 @@ const ExamContentView: React.FC<ContentViewProps> = ({
 
   const activeQuestionId = useMemo(() => {
     if (viewMode === 'browse') {
-      return questions[browseIndex]?.id ?? sessionCurrentQuestionId;
+      return browseQuestions[browseIndex]?.id ?? sessionCurrentQuestionId;
     }
     if (viewMode === 'practice') {
       return practiceQuestions[practiceCurrentIndex]?.id ?? sessionCurrentQuestionId;
     }
     return sessionCurrentQuestionId;
-  }, [browseIndex, practiceCurrentIndex, practiceQuestions, questions, sessionCurrentQuestionId, viewMode]);
+  }, [browseIndex, browseQuestions, practiceCurrentIndex, practiceQuestions, sessionCurrentQuestionId, viewMode]);
 
   const activeDragQuestionIndex = useMemo(() => {
     if (!activeQuestionId) return -1;
@@ -1467,6 +1488,8 @@ const ExamContentView: React.FC<ContentViewProps> = ({
                 onBatchUpdateTags={readOnly ? undefined : handleBatchUpdateTags}
                 onViewDetail={handleViewQuestionDetail}
                 onViewHistory={handleOpenHistory}
+                examId={sessionId}
+                onQuestionUpdated={readOnly ? undefined : () => refreshAfterExternalMutation()}
                 onFilterChange={handleFilterChange}
                 onCsvImport={readOnly ? undefined : handleOpenCsvImport}
                 onCsvExport={handleOpenExport}
@@ -1541,7 +1564,7 @@ const ExamContentView: React.FC<ContentViewProps> = ({
               <QuestionBankEditor
                 sessionId={sessionId}
                 practiceSessionOwner={practiceSessionOwner}
-                questions={questions}
+                questions={browseQuestions}
                 currentIndex={browseIndex}
                 browseMode
                 showTimer={false}
@@ -1550,7 +1573,7 @@ const ExamContentView: React.FC<ContentViewProps> = ({
                 onToggleFavorite={readOnly ? undefined : handleToggleFavorite}
                 onRefreshQuestion={readOnly ? undefined : handleRefreshQuestion}
                 onPracticeQuestion={handlePracticeFromBrowse}
-                onBack={() => requestViewMode('list')}
+                onBack={() => requestViewMode(browseReturnMode)}
               />
             ) : viewMode === 'practice' && hasQuestions && practiceSessionOwner ? (
               <QuestionBankEditor

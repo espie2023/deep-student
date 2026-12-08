@@ -13,6 +13,7 @@ import { ZhipuAdapter } from './adapters/zhipu.ts';
 import { effectiveApiProtocolForConfig } from './protocol.ts';
 import { prepareProviderRequest } from './prepared_request.ts';
 import { isOfficialDeepseekOcr } from './deepseek_ocr_api.ts';
+import { isBaiduPaddleOcrVlConfig } from './baidu_ocr_api.ts';
 
 /** Internal owner surface: `executeAcquired` is only for callers that already passed allowRequest. */
 export interface OcrHedgeOwner extends LlmOcrHedge {
@@ -85,6 +86,11 @@ export function createOcrHedgeService(transport: OcrTransport, streaming: LlmStr
         if (isOfficialDeepseekOcr(config)) {
           prepared.push({ kind: 'remote', request: { idx, engineName: engineType, modelName: config.model,
             config: structuredClone(config), apiKey, requestBody: {}, isCodex: false, deepseekImage: dataUrl } });
+          continue;
+        }
+        if (isBaiduPaddleOcrVlConfig(config)) {
+          prepared.push({ kind: 'remote', request: { idx, engineName: engineType, modelName: config.model,
+            config: structuredClone(config), apiKey, requestBody: {}, isCodex: false, baiduImage: dataUrl } });
           continue;
         }
         const adapter = OcrAdapterFactory.create(engineType);

@@ -54,6 +54,7 @@ import {
   type QbankGenerationTask,
 } from '@/types/qbankGeneration';
 import { QuestionInlineEditor } from './QuestionInlineEditor';
+import { PRESET_REVIEW_TAGS } from '@/constants/questionReviewTags';
 import { QuestionMaterialView, buildDisplayGroups, type QuestionDisplayGroup } from './QuestionMaterialView';
 import { QuestionStructureManager } from './QuestionStructureManager';
 import { UnifiedDragDropZone } from '@/components/shared/UnifiedDragDropZone';
@@ -1047,8 +1048,30 @@ export const QuestionBankListView: React.FC<QuestionBankListViewProps> = ({
       });
     });
     if (tagFilter !== 'all') tags.add(tagFilter);
-    return Array.from(tags).sort((a, b) => a.localeCompare(b));
+    const presetOrder = new Map<string, number>(PRESET_REVIEW_TAGS.map((t, i) => [t, i]));
+    return Array.from(tags).sort((a, b) => {
+      const pa = presetOrder.get(a);
+      const pb = presetOrder.get(b);
+      if (pa !== undefined && pb !== undefined) return pa - pb;
+      if (pa !== undefined) return -1;
+      if (pb !== undefined) return 1;
+      return a.localeCompare(b);
+    });
   }, [questions, tagFilter]);
+
+  const reviewTagCounts = useMemo(() => {
+    const presetSet = new Set<string>(PRESET_REVIEW_TAGS);
+    const counts = new Map<string, number>();
+    for (const q of questions) {
+      for (const rawTag of q.tags ?? []) {
+        const t = rawTag.trim();
+        if (t && presetSet.has(t)) {
+          counts.set(t, (counts.get(t) ?? 0) + 1);
+        }
+      }
+    }
+    return counts;
+  }, [questions]);
 
   // 筛选变更时通知父组件（后端筛选模式）
   // ★ P1 修复：拆分为按维度的独立入口。原先搜索框/收藏按钮复用同一 handleFilterChange
@@ -2022,10 +2045,30 @@ export const QuestionBankListView: React.FC<QuestionBankListViewProps> = ({
                 </>
               )}
 
-              {/* 标签筛选（数据驱动：存在标签时展示紧凑下拉选择） */}
+              {/* 标签筛选（预置人工标签快捷按钮 + 全部标签下拉） */}
               {!useBackendFilter && presentTags.length > 0 && (
                 <>
                   <div className="w-px h-3 bg-border/45 mx-0.5 flex-shrink-0" aria-hidden="true" />
+                  {PRESET_REVIEW_TAGS.filter((tag) => (reviewTagCounts.get(tag) ?? 0) > 0 || tagFilter === tag).map((tag) => (
+                    <DsButton
+                      key={`review-chip-${tag}`}
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => handleTagChange(tagFilter === tag ? 'all' : tag)}
+                      className={cn(
+                        'ui-state-colors flex-shrink-0 !h-7 !px-2 !py-0 !rounded-md text-xs tabular-nums',
+                        tagFilter === tag
+                          ? 'bg-primary/15 text-primary font-medium'
+                          : 'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.035]',
+                      )}
+                      aria-pressed={tagFilter === tag}
+                    >
+                      {tag}
+                      {(reviewTagCounts.get(tag) ?? 0) > 0 && (
+                        <span className="font-mono ml-0.5">{reviewTagCounts.get(tag)}</span>
+                      )}
+                    </DsButton>
+                  ))}
                   <span className="relative inline-flex flex-shrink-0 items-center">
                     <select
                       data-testid="qbank-tag-filter-select"

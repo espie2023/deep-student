@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { GradingDiagnostics } from '@/api/practiceApi';
+import type { QuestionImage } from '@/api/questionBankApi';
 import { useTranslation } from 'react-i18next';
 import { ArrowClockwise, CaretDown, Lightbulb, WarningCircle } from '@phosphor-icons/react';
 import { DsButton } from '@/components/ui/DsButton';
@@ -90,6 +91,8 @@ const EXPLANATION_REMARK_PLUGINS = [makeExplanationMediaRefPlugin()];
 interface Props {
   questionId: string;
   explanation?: string | null;
+  explanationImages?: QuestionImage[];
+  imageUrls?: Record<string, string>;
   aiFeedback?: string | null;
   defaultExpanded?: boolean;
   /** Historical practice snapshots must not be replaced by live explanations. */
@@ -112,6 +115,8 @@ function escapeBareMathAsterisks(markdown: string): string {
 export function QuestionExplanation({
   questionId,
   explanation,
+  explanationImages,
+  imageUrls,
   aiFeedback,
   defaultExpanded = false,
   allowExplanationWrite = true,
@@ -128,7 +133,7 @@ export function QuestionExplanation({
   const feedback = ai.state.feedback || aiFeedback || '';
   const showFeedback = Boolean(toExplanationText(feedback))
     && resolveAiExplanationWrite(canonical, feedback) !== 'none';
-  const hasContent = Boolean(canonical?.trim() || toExplanationText(feedback) || savedDraft);
+  const hasContent = Boolean(canonical?.trim() || toExplanationText(feedback) || savedDraft || explanationImages?.length);
   useEffect(() => {
     let cancelled = false;
     setSavedDraft(null);
@@ -226,6 +231,22 @@ export function QuestionExplanation({
                   content={escapeBareMathAsterisks(canonical)}
                   extraRemarkPlugins={EXPLANATION_REMARK_PLUGINS}
                 />
+              )}
+              {explanationImages && explanationImages.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {explanationImages.map((img) => {
+                    const url = imageUrls?.[img.id];
+                    if (!url || url === 'error') return null;
+                    return (
+                      <img
+                        key={img.id}
+                        src={url}
+                        alt={img.name || '解析配图'}
+                        className="max-h-72 max-w-full rounded-lg border border-border/40 object-contain"
+                      />
+                    );
+                  })}
+                </div>
               )}
               {showFeedback && (
                 <div className="space-y-2">

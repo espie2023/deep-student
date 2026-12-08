@@ -7117,6 +7117,17 @@
           ],
           "x-option": "null"
         },
+        "ocr_config_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-option": "null"
+        },
         "pdf_prefer_ocr": {
           "anyOf": [
             {

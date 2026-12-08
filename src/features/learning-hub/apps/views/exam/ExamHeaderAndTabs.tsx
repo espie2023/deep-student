@@ -157,12 +157,14 @@ export const ExamHeaderAndTabs: React.FC<ExamHeaderAndTabsProps> = ({
   const tabListRef = useRef<HTMLDivElement | null>(null);
   const [tabIndicator, setTabIndicator] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
 
-  // 顶部一级入口的激活归属：题库 / 试卷 / 做题(含启动台) / 更多(二级视图)
-  const activeTopTab: 'list' | 'practice' | 'papers' | 'more' | null =
+  // 顶部一级入口的激活归属：题库 / 试卷 / 做题(含启动台) / 管理 / 更多(二级视图)
+  const activeTopTab: 'list' | 'practice' | 'papers' | 'manage' | 'more' | null =
     (viewMode === 'list' || viewMode === 'browse') ? 'list'
       : (viewMode === 'practice' || viewMode === 'launcher') ? 'practice'
-        : viewMode === 'papers' ? 'papers' : activeSecondaryTab ? 'more'
-          : null;
+        : viewMode === 'papers' ? 'papers'
+          : viewMode === 'manage' ? 'manage'
+            : activeSecondaryTab ? 'more'
+              : null;
 
   // 指示器几何测量：布局阶段同步测量避免首帧闪跳；
   // 标签文案（语言/二级视图标题）与容器尺寸变化时重测
@@ -545,7 +547,25 @@ export const ExamHeaderAndTabs: React.FC<ExamHeaderAndTabsProps> = ({
             >
               {t('learningHub:exam.tab.practice')}
             </DsButton>
-            {/* 二级视图收纳进「更多」菜单：错题 / 复习 / 收藏 / 知识点 / 统计 / 管理 */}
+            <DsButton
+              variant="ghost"
+              size="sm"
+              onClick={() => onRequestViewMode('manage')}
+              disabled={!hasQuestions}
+              data-exam-tab=""
+              data-active={activeTopTab === 'manage' || undefined}
+              aria-pressed={activeTopTab === 'manage'}
+              className={cn(
+                'relative z-[1] min-h-9 sm:min-h-0 px-2.5 sm:px-3 py-1.5 text-sm rounded-lg transition-colors whitespace-nowrap flex-shrink-0 ui-press [@media(pointer:coarse)]:!min-h-[var(--touch-target-size)]',
+                activeTopTab === 'manage'
+                  ? 'text-foreground font-medium hover:bg-transparent'
+                  : 'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.035]',
+                !hasQuestions && 'opacity-50 cursor-not-allowed'
+              )}
+            >
+              {t('learningHub:exam.tab.manage')}
+            </DsButton>
+            {/* 二级视图收纳进「更多」菜单：错题 / 复习 / 收藏 / 知识点 / 统计 */}
             {hasQuestions && (
               <AppMenu>
                 <AppMenuTrigger asChild>

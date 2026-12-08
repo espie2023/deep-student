@@ -531,6 +531,7 @@ export type ImportQuestionBankRequest = {
   folder_id?: string | null;
   session_id?: string | null;
   model_config_id?: string | null;
+  ocr_config_id?: string | null;
   pdf_prefer_ocr?: boolean | null;
   import_id?: string | null;
   source_ranges?: SourceRange[];

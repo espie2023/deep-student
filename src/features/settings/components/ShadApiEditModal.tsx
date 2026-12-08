@@ -193,8 +193,14 @@ export const ShadApiEditModal: React.FC<ApiEditModalProps> = ({
     api.contextWindow != null ? String(api.contextWindow) : ''
   );
 
+  const isNewBaiduOcrModel =
+    !api.id && (lockedVendorInfo?.providerType ?? api.providerType)?.trim().toLowerCase() === 'baidu_ocr';
+
   const [formData, setFormData] = useState<EditApiConfig>({
     ...api,
+    model: isNewBaiduOcrModel && !api.model ? 'PaddleOCR-VL-1.6' : api.model,
+    name: isNewBaiduOcrModel && !api.name ? 'PaddleOCR-VL-1.6' : api.name,
+    isMultimodal: isNewBaiduOcrModel ? true : api.isMultimodal,
     isReasoning: api.isReasoning ?? false,
     isEmbedding: api.isEmbedding ?? false,
     isReranker: api.isReranker ?? false,
@@ -355,7 +361,9 @@ export const ShadApiEditModal: React.FC<ApiEditModalProps> = ({
               ? 'Google GenerateContent'
               : protocol === 'anthropic_messages'
                 ? 'Anthropic Messages'
-                : 'OpenAI Chat Completions',
+                : protocol === 'baidu_paddleocr_vl'
+                  ? 'Baidu PaddleOCR-VL'
+                  : 'OpenAI Chat Completions',
       }),
       description:
         protocol === 'openai_responses' && !allowed.has(protocol)

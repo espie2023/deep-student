@@ -281,6 +281,21 @@
       "notes": "百度千帆 v2：qianfan.baidubce.com/v2/responses 已上线，默认保持 chat_completions、Responses 作为可选项。"
     },
     {
+      "provider_type": "baidu_ocr",
+      "allowed_protocols": [
+        "baidu_paddleocr_vl"
+      ],
+      "default_protocol": "baidu_paddleocr_vl",
+      "official": true,
+      "supports_openai_responses": false,
+      "official_hosts": [
+        "aip.baidubce.com"
+      ],
+      "supports_long_cache_retention": false,
+      "supports_tool_choice_none": false,
+      "notes": "百度智能云文档解析（PaddleOCR-VL）异步接口，通过 API Key + Secret Key 获取 OAuth2 access_token。"
+    },
+    {
       "provider_type": "mistral",
       "allowed_protocols": [
         "openai_chat_completions",

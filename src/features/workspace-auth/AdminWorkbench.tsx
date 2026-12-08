@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { setPendingSettingsTab } from '@/utils/pendingSettingsTab';
+import { saveSetting } from '@/utils/settingsApi';
+import { invoke } from '@tauri-apps/api/core';
 import { useViewStore } from '@/stores/viewStore';
 import { useWorkspaceAuthStore } from './authStore';
 import {
@@ -65,6 +67,37 @@ export const AdminWorkbench: React.FC = () => {
   const [quotaMonthlyTokens, setQuotaMonthlyTokens] = useState('');
   const [quotaDailyRequests, setQuotaDailyRequests] = useState('');
   const [currentQuota, setCurrentQuota] = useState<UserLlmQuotaItem | null>(null);
+  const [examSheetOcrEntryMode, setExamSheetOcrEntryMode] = useState<'default' | 'baidu_paddleocr_vl'>('default');
+  const [savingOcrEntryMode, setSavingOcrEntryMode] = useState(false);
+
+  useEffect(() => {
+    if (tab !== 'llm') return;
+    invoke<string | null>('get_setting', { key: 'ocr.exam_sheet_entry_mode' })
+      .then((val) => {
+        setExamSheetOcrEntryMode(val === 'baidu_paddleocr_vl' ? 'baidu_paddleocr_vl' : 'default');
+      })
+      .catch(() => {});
+  }, [tab]);
+
+  const handleExamSheetOcrEntryModeChange = async (mode: 'default' | 'baidu_paddleocr_vl') => {
+    const prev = examSheetOcrEntryMode;
+    setExamSheetOcrEntryMode(mode);
+    setSavingOcrEntryMode(true);
+    try {
+      await saveSetting('ocr.exam_sheet_entry_mode', mode);
+      setBanner({
+        kind: 'ok',
+        text: mode === 'baidu_paddleocr_vl'
+          ? '已将题目集导入默认 OCR 入口切换为百度 PaddleOCR-VL'
+          : '已将题目集导入 OCR 入口恢复为默认入口',
+      });
+    } catch (error) {
+      setExamSheetOcrEntryMode(prev);
+      setBanner({ kind: 'err', text: error instanceof Error ? error.message : '保存 OCR 入口配置失败' });
+    } finally {
+      setSavingOcrEntryMode(false);
+    }
+  };
 
   const loadQuotaForUser = useCallback(async (userId: string) => {
     setQuotaUserId(userId);
@@ -937,6 +970,29 @@ export const AdminWorkbench: React.FC = () => {
               >
                 配置模型服务商与 API Key
               </button>
+            </div>
+
+            <div className="rounded-xl border border-border bg-card p-5 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold text-foreground">题目集导入 OCR 入口配置</h2>
+                <p className="text-xs text-muted-foreground">
+                  选择题目集导入时优先使用的 OCR 入口：默认入口按设置中的 OCR 引擎优先级调度；选择百度 PaddleOCR-VL 时将优先使用百度智能云文档解析服务。
+                </p>
+              </div>
+              <select
+                aria-label="题目集导入 OCR 入口"
+                value={examSheetOcrEntryMode}
+                disabled={savingOcrEntryMode}
+                onChange={(e) =>
+                  void handleExamSheetOcrEntryModeChange(
+                    e.target.value === 'baidu_paddleocr_vl' ? 'baidu_paddleocr_vl' : 'default',
+                  )
+                }
+                className="rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground min-w-[220px]"
+              >
+                <option value="default">默认入口（按 OCR 引擎优先级）</option>
+                <option value="baidu_paddleocr_vl">百度 PaddleOCR-VL</option>
+              </select>
             </div>
 
             <form

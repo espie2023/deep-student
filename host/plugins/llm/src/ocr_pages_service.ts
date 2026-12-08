@@ -31,6 +31,7 @@ import { estimateTokens } from './tokens.ts';
 import { extractUsageTokens } from './usage.ts';
 import { logDebug, logError, logInfo, logWarn } from './logging.ts';
 import { isOfficialDeepseekOcr, recognizeDeepseekPage } from './deepseek_ocr_api.ts';
+import { isBaiduPaddleOcrVlConfig, recognizeBaiduPaddlePage } from './baidu_ocr_api.ts';
 
 /** mod.rs:3135–3136. */
 export const EXAM_SEGMENT_MAX_IMAGE_BYTES = 1_500_000;
@@ -152,13 +153,23 @@ export function createOcrPagesService(runtime: OcrPagesRuntime): LlmOcrPages {
 
   /** exam_engine.rs:465 request_deepseek_ocr_content. */
   async function requestOcrContent(config: ApiConfig, pagePath: string, pageIndex: number): Promise<string> {
-    const effective = OcrAdapterFactory.inferEngineFromModel(config.model);
+    const isBaidu = isBaiduPaddleOcrVlConfig(config);
+    const effective = isBaidu ? 'paddle_ocr_vl' : OcrAdapterFactory.inferEngineFromModel(config.model);
     const adapter = OcrAdapterFactory.create(effective);
     const engineName = adapter.displayName();
     debug('info', 'request', pageIndex, `开始调用 ${engineName} API`);
     const { dataUrl } = await prepareSegmentationImageData(runtime.image, runtime.files(), path => runtime.resolveImagePath(path), pagePath, inferImageMime(pagePath), runtime.platform);
     if (isOfficialDeepseekOcr(config)) return recognizeDeepseekPage(runtime.fetch,
       await runtime.manager.decryptApiKey(config.apiKey), dataUrl, 'rich_layout_recognition');
+    if (isBaidu) {
+      return recognizeBaiduPaddlePage(
+        runtime.fetch,
+        config,
+        await runtime.manager.decryptApiKey(config.apiKey),
+        dataUrl,
+        'rich_layout_recognition',
+      );
+    }
     const promptText = adapter.buildPrompt('grounding');
     const messages: JsonObject[] = [{ role: 'user', content: [
       { type: 'image_url', image_url: { url: dataUrl, detail: adapter.requiresHighDetail() ? 'high' : 'low' } },
@@ -219,7 +230,9 @@ export function createOcrPagesService(runtime: OcrPagesRuntime): LlmOcrPages {
 
   /** exam_engine.rs:1211 call_deepseek_ocr_page_raw. */
   async function ocrPageRaw(config: ApiConfig, pagePath: string, pageIndex: number): Promise<ExamSegmentationCard[]> {
-    const effective = OcrAdapterFactory.inferEngineFromModel(config.model);
+    const effective = isBaiduPaddleOcrVlConfig(config)
+      ? 'paddle_ocr_vl'
+      : OcrAdapterFactory.inferEngineFromModel(config.model);
     const content = await requestOcrContent(config, pagePath, pageIndex);
     let bytes: Uint8Array;
     try { bytes = new Uint8Array(await runtime.files().readBytes(runtime.resolveImagePath(pagePath))); }

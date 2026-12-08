@@ -199,17 +199,21 @@ export const QuestionEditorStage: React.FC<QuestionEditorStageProps> = ({
           />
         </div>
 
-        {/* 题目图片 */}
-        {currentQuestion.images && currentQuestion.images.length > 0 && (
-          <QuestionImagesSection
-            images={currentQuestion.images}
-            imageUrls={questionImageUrls}
-            collapsedClassName={isDesktop ? 'max-h-64' : 'max-h-48'}
-            placeholderClassName={isDesktop ? 'h-32' : 'h-24'}
-            iconSize={isDesktop ? 20 : 16}
-            singleGridClassName={isDesktop ? 'grid-cols-1 max-w-md' : 'grid-cols-1'}
-          />
-        )}
+        {/* 题目图片（排除仅属于解析的图片） */}
+        {(() => {
+          const stemImages = (currentQuestion.images ?? []).filter((img) => img.role !== 'explanation');
+          if (stemImages.length === 0) return null;
+          return (
+            <QuestionImagesSection
+              images={stemImages}
+              imageUrls={questionImageUrls}
+              collapsedClassName={isDesktop ? 'max-h-64' : 'max-h-48'}
+              placeholderClassName={isDesktop ? 'h-32' : 'h-24'}
+              iconSize={isDesktop ? 20 : 16}
+              singleGridClassName={isDesktop ? 'grid-cols-1 max-w-md' : 'grid-cols-1'}
+            />
+          );
+        })()}
 
         {/* 答题区域（浏览模式 vs 做题模式） */}
         {browseMode ? (

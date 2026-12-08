@@ -95,6 +95,7 @@ const providerTypeOptions = [
   { value: 'mimo', labelKey: 'settings:vendor_modal.providers.mimo', defaultLabel: 'Xiaomi MiMo' },
   { value: 'grok', labelKey: 'settings:vendor_modal.providers.grok', defaultLabel: 'xAI (Grok)' },
   { value: 'ernie', labelKey: 'settings:vendor_modal.providers.ernie', defaultLabel: 'Baidu ERNIE' },
+  { value: 'baidu_ocr', labelKey: 'settings:vendor_modal.providers.baidu_ocr', defaultLabel: 'Baidu Cloud OCR (PaddleOCR-VL)' },
   { value: 'mistral', labelKey: 'settings:vendor_modal.providers.mistral', defaultLabel: 'Mistral' },
   { value: 'openrouter', labelKey: 'settings:vendor_modal.providers.openrouter', defaultLabel: 'OpenRouter' },
   { value: 'ollama', labelKey: 'settings:vendor_modal.providers.ollama', defaultLabel: 'Ollama' },
@@ -112,6 +113,7 @@ export const VendorConfigModal = forwardRef<VendorConfigModalRef, VendorConfigMo
   const { t } = useTranslation(['settings', 'common']);
   const [formData, setFormData] = useState<VendorConfig>(vendor ?? defaultVendor);
   const [headersInput, setHeadersInput] = useState('');
+  const [secretKeyInput, setSecretKeyInput] = useState('');
   const [apiKeysInput, setApiKeysInput] = useState('');
   const [defaultTimeoutMsDraft, setDefaultTimeoutMsDraft] = useState(
     vendor?.defaultTimeoutMs != null ? String(vendor.defaultTimeoutMs) : '',
@@ -157,6 +159,7 @@ export const VendorConfigModal = forwardRef<VendorConfigModalRef, VendorConfigMo
       effectiveProviderType === 'general' ||
       (trimmedBaseUrl !== '' && !isOfficialHostForProvider(effectiveProviderType, trimmedBaseUrl)));
   const showOfficialAutoPathHint = isOfficialMultiProtocolHost(effectiveProviderType, formData.baseUrl);
+  const isBaiduOcr = effectiveProviderType === 'baidu_ocr' || selectedProtocol === 'baidu_paddleocr_vl';
   const showPromptCacheKeyControl =
     selectedProtocol === 'openai_chat_completions' || selectedProtocol === 'openai_responses';
   const baseUrlPlaceholder =
@@ -213,6 +216,9 @@ export const VendorConfigModal = forwardRef<VendorConfigModalRef, VendorConfigMo
           ? JSON.stringify(vendor.headers, null, 2)
           : ''
       );
+      const rawSecretKey = vendor.headers?.['X-Baidu-Secret-Key'] ?? '';
+      const isMaskedSecretKey = rawSecretKey === '***' || /^\*+$/.test(rawSecretKey);
+      setSecretKeyInput(isMaskedSecretKey ? '' : rawSecretKey);
       setApiKeysInput((vendor.apiKeys ?? []).join('\n'));
       setDefaultTimeoutMsDraft(vendor.defaultTimeoutMs != null ? String(vendor.defaultTimeoutMs) : '');
     } else {
@@ -223,6 +229,7 @@ export const VendorConfigModal = forwardRef<VendorConfigModalRef, VendorConfigMo
         }),
       });
       setHeadersInput('');
+      setSecretKeyInput('');
       setApiKeysInput('');
       setDefaultTimeoutMsDraft('');
     }
@@ -357,6 +364,13 @@ export const VendorConfigModal = forwardRef<VendorConfigModalRef, VendorConfigMo
       } catch {
         setError(t('settings:vendor_modal.headers_parse_error'));
         return;
+      }
+    }
+    if (isBaiduOcr) {
+      const existingSecretKey = isEditing ? (vendor?.headers?.['X-Baidu-Secret-Key'] ?? '') : '';
+      const resolvedSecretKey = secretKeyInput.trim() || existingSecretKey;
+      if (resolvedSecretKey) {
+        parsedHeaders = { ...(parsedHeaders ?? {}), 'X-Baidu-Secret-Key': resolvedSecretKey };
       }
     }
 
@@ -560,6 +574,14 @@ export const VendorConfigModal = forwardRef<VendorConfigModalRef, VendorConfigMo
             })}
           </p>
         )}
+        {isBaiduOcr && (
+          <p className="mt-1.5 text-xs text-muted-foreground">
+            {t('settings:vendor_modal.baidu_ocr_hint', {
+              defaultValue:
+                'Uses Baidu Cloud OAuth2 (API Key + Secret Key) and the async PaddleOCR-VL document parsing endpoints (/task & /task/query).',
+            })}
+          </p>
+        )}
         {protocolProbeResult && (
           <GatewayProtocolProbeStatusRow
             result={protocolProbeResult}
@@ -732,7 +754,7 @@ export const VendorConfigModal = forwardRef<VendorConfigModalRef, VendorConfigMo
         </div>
       </div>
       {/* 无需密钥（自搭建后端） */}
-      {!formData.isBuiltin && (
+      {!formData.isBuiltin && !isBaiduOcr && (
         <div className="flex items-center justify-between rounded-lg border border-border/40 px-3 py-2.5">
           <div className="flex items-center gap-2">
             <Prohibit className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
@@ -757,16 +779,26 @@ export const VendorConfigModal = forwardRef<VendorConfigModalRef, VendorConfigMo
         </div>
       )}
       <>
-        {!usesNoApiKey && (
+        {(!usesNoApiKey || isBaiduOcr) && (
           <>
           <div>
             <Label className="inline-flex items-center gap-1.5">
               <Key className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t('settings:vendor_modal.api_key_label')}</span>
+              <span>
+                {isBaiduOcr
+                  ? t('settings:vendor_modal.baidu_api_key_label', { defaultValue: 'API Key (client_id)' })
+                  : t('settings:vendor_modal.api_key_label')}
+              </span>
             </Label>
             <SecurePasswordInput
               value={formData.apiKey}
-              placeholder={vendor && !formData.apiKey ? t('settings:vendor_modal.api_key_placeholder_keep_or_update') : "sk-..."}
+              placeholder={
+                vendor && !formData.apiKey
+                  ? t('settings:vendor_modal.api_key_placeholder_keep_or_update')
+                  : isBaiduOcr
+                    ? t('settings:vendor_modal.baidu_api_key_placeholder', { defaultValue: 'Enter Baidu Cloud API Key' })
+                    : 'sk-...'
+              }
               onChange={value => {
                 setFormData(prev => ({ ...prev, apiKey: value }));
                 if (forceClearApiKey) {
@@ -775,6 +807,24 @@ export const VendorConfigModal = forwardRef<VendorConfigModalRef, VendorConfigMo
               }}
               className="mt-2"
             />
+            {isBaiduOcr && (
+              <div className="mt-3">
+                <Label className="inline-flex items-center gap-1.5">
+                  <Key className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t('settings:vendor_modal.baidu_secret_key_label', { defaultValue: 'Secret Key (client_secret)' })}</span>
+                </Label>
+                <SecurePasswordInput
+                  value={secretKeyInput}
+                  placeholder={
+                    vendor?.headers?.['X-Baidu-Secret-Key'] && !secretKeyInput
+                      ? t('settings:vendor_modal.api_key_placeholder_keep_or_update')
+                      : t('settings:vendor_modal.baidu_secret_key_placeholder', { defaultValue: 'Enter Baidu Cloud Secret Key' })
+                  }
+                  onChange={value => setSecretKeyInput(value)}
+                  className="mt-2"
+                />
+              </div>
+            )}
             {vendor && vendor.id && (
               <div className="mt-2 flex flex-wrap items-center gap-2 max-md:justify-end">
                 <DsButton

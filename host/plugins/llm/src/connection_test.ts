@@ -765,6 +765,34 @@ export async function testApiConnection(
     return { ok: false, latencyMs: latency(), category: failure.category, message: `Codex 连接测试失败 - ${failure.message}` };
   }
 
+  const { isBaiduPaddleOcrVlConfig, extractBaiduCredentials, fetchBaiduAccessToken } = await import('./baidu_ocr_api.ts');
+  if (isBaiduPaddleOcrVlConfig(config)) {
+    const mergedHeaders: Record<string, string> = { ...(config.headers ?? {}) };
+    if (request.headers) {
+      for (const [k, v] of Object.entries(request.headers)) {
+        const trimmed = v.trim();
+        if (trimmed !== '' && ![...trimmed].every((c) => c === '*')) {
+          mergedHeaders[k] = trimmed;
+        }
+      }
+    }
+    try {
+      const { clientId, secretKey } = extractBaiduCredentials(effectiveApiKey, mergedHeaders);
+      await fetchBaiduAccessToken(deps.fetch, clientId, secretKey, config.baseUrl, AbortSignal.timeout(15_000));
+      logInfo('[API测试] 百度 PaddleOCR-VL OAuth2 鉴权连接成功');
+      return { ok: true, latencyMs: latency() };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      logError(`[API测试] 百度 PaddleOCR-VL 连接失败: ${detail}`);
+      return {
+        ok: false,
+        latencyMs: latency(),
+        category: 'auth',
+        message: `百度 PaddleOCR-VL 连接测试失败 - ${detail}`,
+      };
+    }
+  }
+
   if (effectiveProviderType?.toLowerCase() === 'opencode_go'
     || config.providerType?.toLowerCase() === 'opencode_go') {
     const { OpenCodeGoUsageError, fetchUsage } = await import('./opencode_go.ts');

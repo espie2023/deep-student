@@ -12,6 +12,7 @@ import { ImageCropDialog } from '@/components/ImageCropDialog';
 import { loadQuestionImageUrls, QUESTION_IMAGE_LOAD_ERROR } from '@/components/questionImageLoader';
 import { registerBackHandler, BACK_PRIORITY } from '@/app/navigation/androidBackCoordinator';
 import { QuestionExplanation } from './practice/QuestionExplanation';
+import { QuestionInlineEditor } from './QuestionInlineEditor';
 import {
   CaretLeft,
   CaretRight,
@@ -19,6 +20,7 @@ import {
   BookOpen,
   WarningCircle,
   PaperPlaneRight,
+  PencilSimple,
 } from '@phosphor-icons/react';
 
 import type {
@@ -249,6 +251,9 @@ export const QuestionBankEditor: React.FC<QuestionBankEditorProps> = ({
   // 暗记模式下是否已揭示答案
   const [answerRevealed, setAnswerRevealed] = useState(false);
 
+  // 浏览模式下是否正在编辑当前题目
+  const [isEditingInBrowse, setIsEditingInBrowse] = useState(false);
+
   // 用户笔记编辑（内联展开 + 失焦自动保存）
   const [isEditingNote, setIsEditingNote] = useState(false);
   const [noteText, setNoteText] = useState('');
@@ -414,6 +419,10 @@ export const QuestionBankEditor: React.FC<QuestionBankEditorProps> = ({
   }, [selectedTagProp]);
 
   const currentQuestion = questions[currentIndex];
+
+  useEffect(() => {
+    setIsEditingInBrowse(false);
+  }, [currentQuestion?.id, browseMode]);
   const totalQuestions = questions.length;
   const progressPercent = totalQuestions > 0 ? ((currentIndex + 1) / totalQuestions) * 100 : 0;
 
@@ -1087,22 +1096,39 @@ export const QuestionBankEditor: React.FC<QuestionBankEditorProps> = ({
       key={currentQuestion.id}
       questionId={currentQuestion.id}
       explanation={submitResult?.explanation || currentQuestion.explanation}
+      explanationImages={(currentQuestion.images ?? []).filter((img) => img.role === 'explanation')}
+      imageUrls={questionImageUrls}
       aiFeedback={currentQuestion.ai_feedback}
       defaultExpanded={defaultExpanded}
       onRefreshQuestion={onRefreshQuestion}
     />
   );
 
-  const browsePracticeButton = browseMode && onPracticeQuestion ? (
-    <DsButton
-      variant="primary"
-      size="sm"
-      onClick={() => onPracticeQuestion(currentQuestion.id)}
-      className="ml-auto min-h-9 sm:min-h-0 !h-auto rounded-lg border-primary/40 bg-primary/15 !px-3 !py-1.5 sm:!px-2.5 sm:!py-1 text-xs font-medium text-primary hover:bg-primary/25 [@media(pointer:coarse)]:!min-h-[var(--touch-target-size)]"
-    >
-      <PaperPlaneRight size={14} />
-      {t('editor.practiceThisQuestion')}
-    </DsButton>
+  const browsePracticeButton = browseMode && (onRefreshQuestion || onPracticeQuestion) ? (
+    <div className="ml-auto flex items-center gap-2">
+      {onRefreshQuestion && !isEditingInBrowse && (
+        <DsButton
+          variant="outline"
+          size="sm"
+          onClick={() => setIsEditingInBrowse(true)}
+          className="min-h-9 sm:min-h-0 !h-auto rounded-lg !px-3 !py-1.5 sm:!px-2.5 sm:!py-1 text-xs font-medium [@media(pointer:coarse)]:!min-h-[var(--touch-target-size)]"
+        >
+          <PencilSimple size={14} />
+          编辑
+        </DsButton>
+      )}
+      {onPracticeQuestion && (
+        <DsButton
+          variant="primary"
+          size="sm"
+          onClick={() => onPracticeQuestion(currentQuestion.id)}
+          className="min-h-9 sm:min-h-0 !h-auto rounded-lg border-primary/40 bg-primary/15 !px-3 !py-1.5 sm:!px-2.5 sm:!py-1 text-xs font-medium text-primary hover:bg-primary/25 [@media(pointer:coarse)]:!min-h-[var(--touch-target-size)]"
+        >
+          <PaperPlaneRight size={14} />
+          {t('editor.practiceThisQuestion')}
+        </DsButton>
+      )}
+    </div>
   ) : null;
 
   // 题目切换滑动过渡：key 变化触发重新挂载 + 方向化滑入
@@ -1339,40 +1365,53 @@ export const QuestionBankEditor: React.FC<QuestionBankEditorProps> = ({
             <CustomScrollArea className="flex-1" viewportClassName="px-4 py-4 space-y-4">
               {/* 完成庆祝（内联） */}
               {completionCelebrationNode}
-              <QuestionEditorStage
-                variant="mobile"
-                currentQuestion={currentQuestion}
-                currentIndex={currentIndex}
-                totalQuestions={totalQuestions}
-                qType={qType}
-                isChoiceQuestion={isChoiceQuestion}
-                isSmallScreen={isSmallScreen}
-                focusMode={focusMode}
-                browseMode={browseMode}
-                isFavorite={isFavorite}
-                canToggleFavorite={!!onToggleFavorite}
-                showSettingsPanel={showSettingsPanel}
-                hideAnswerMode={hideAnswerMode}
-                answerRevealed={answerRevealed}
-                submitResult={submitResult}
-                canSubmit={canSubmit}
-                isSubmitting={isSubmitting}
-                questionImageUrls={questionImageUrls}
-                questionTransitionStyle={questionTransitionStyle}
-                structuredAnswerSummaryNode={structuredAnswerSummaryNode}
-                browsePracticeButton={browsePracticeButton}
-                answerInputNode={answerInputNode}
-                submitResultCardNode={renderSubmitResultCard('mt-1')}
-                browseExplanationNode={renderExplanation(true)}
-                practiceExplanationNode={renderExplanation()}
-                userNoteSectionNode={userNoteSectionNode}
-                onToggleFavorite={() => { void handleToggleFavorite(); }}
-                onOpenCropDialog={() => setCropDialogOpen(true)}
-                onToggleSettingsPanel={() => setShowSettingsPanel(!showSettingsPanel)}
-                onRefreshQuestion={onRefreshQuestion}
-                onRevealAnswer={() => setAnswerRevealed(true)}
-                onSubmit={() => { void handleSubmit(); }}
-              />
+              {browseMode && isEditingInBrowse && currentQuestion ? (
+                <QuestionInlineEditor
+                  question={currentQuestion}
+                  mode="edit"
+                  examId={sessionId}
+                  onSave={async () => {
+                    await onRefreshQuestion?.(currentQuestion.id);
+                    setIsEditingInBrowse(false);
+                  }}
+                  onCancel={() => setIsEditingInBrowse(false)}
+                />
+              ) : (
+                <QuestionEditorStage
+                  variant="mobile"
+                  currentQuestion={currentQuestion}
+                  currentIndex={currentIndex}
+                  totalQuestions={totalQuestions}
+                  qType={qType}
+                  isChoiceQuestion={isChoiceQuestion}
+                  isSmallScreen={isSmallScreen}
+                  focusMode={focusMode}
+                  browseMode={browseMode}
+                  isFavorite={isFavorite}
+                  canToggleFavorite={!!onToggleFavorite}
+                  showSettingsPanel={showSettingsPanel}
+                  hideAnswerMode={hideAnswerMode}
+                  answerRevealed={answerRevealed}
+                  submitResult={submitResult}
+                  canSubmit={canSubmit}
+                  isSubmitting={isSubmitting}
+                  questionImageUrls={questionImageUrls}
+                  questionTransitionStyle={questionTransitionStyle}
+                  structuredAnswerSummaryNode={structuredAnswerSummaryNode}
+                  browsePracticeButton={browsePracticeButton}
+                  answerInputNode={answerInputNode}
+                  submitResultCardNode={renderSubmitResultCard('mt-1')}
+                  browseExplanationNode={renderExplanation(true)}
+                  practiceExplanationNode={renderExplanation()}
+                  userNoteSectionNode={userNoteSectionNode}
+                  onToggleFavorite={() => { void handleToggleFavorite(); }}
+                  onOpenCropDialog={() => setCropDialogOpen(true)}
+                  onToggleSettingsPanel={() => setShowSettingsPanel(!showSettingsPanel)}
+                  onRefreshQuestion={onRefreshQuestion}
+                  onRevealAnswer={() => setAnswerRevealed(true)}
+                  onSubmit={() => { void handleSubmit(); }}
+                />
+              )}
             </CustomScrollArea>
 
             {/* 底部导航 - 仅保留安全区域间距（历史 tab 栏已移除） */}
@@ -1460,40 +1499,53 @@ export const QuestionBankEditor: React.FC<QuestionBankEditorProps> = ({
           {/* 完成庆祝（内联） */}
           {completionCelebrationNode}
 
-          <QuestionEditorStage
-            variant="desktop"
-            currentQuestion={currentQuestion}
-            currentIndex={currentIndex}
-            totalQuestions={totalQuestions}
-            qType={qType}
-            isChoiceQuestion={isChoiceQuestion}
-            isSmallScreen={isSmallScreen}
-            focusMode={focusMode}
-            browseMode={browseMode}
-            isFavorite={isFavorite}
-            canToggleFavorite={!!onToggleFavorite}
-            showSettingsPanel={showSettingsPanel}
-            hideAnswerMode={hideAnswerMode}
-            answerRevealed={answerRevealed}
-            submitResult={submitResult}
-            canSubmit={canSubmit}
-            isSubmitting={isSubmitting}
-            questionImageUrls={questionImageUrls}
-            questionTransitionStyle={questionTransitionStyle}
-            structuredAnswerSummaryNode={structuredAnswerSummaryNode}
-            browsePracticeButton={browsePracticeButton}
-            answerInputNode={answerInputNode}
-            submitResultCardNode={renderSubmitResultCard()}
-            browseExplanationNode={renderExplanation(true)}
-            practiceExplanationNode={renderExplanation()}
-            userNoteSectionNode={userNoteSectionNode}
-            onToggleFavorite={() => { void handleToggleFavorite(); }}
-            onOpenCropDialog={() => setCropDialogOpen(true)}
-            onToggleSettingsPanel={() => setShowSettingsPanel(!showSettingsPanel)}
-            onRefreshQuestion={onRefreshQuestion}
-            onRevealAnswer={() => setAnswerRevealed(true)}
-            onSubmit={() => { void handleSubmit(); }}
-          />
+          {browseMode && isEditingInBrowse && currentQuestion ? (
+            <QuestionInlineEditor
+              question={currentQuestion}
+              mode="edit"
+              examId={sessionId}
+              onSave={async () => {
+                await onRefreshQuestion?.(currentQuestion.id);
+                setIsEditingInBrowse(false);
+              }}
+              onCancel={() => setIsEditingInBrowse(false)}
+            />
+          ) : (
+            <QuestionEditorStage
+              variant="desktop"
+              currentQuestion={currentQuestion}
+              currentIndex={currentIndex}
+              totalQuestions={totalQuestions}
+              qType={qType}
+              isChoiceQuestion={isChoiceQuestion}
+              isSmallScreen={isSmallScreen}
+              focusMode={focusMode}
+              browseMode={browseMode}
+              isFavorite={isFavorite}
+              canToggleFavorite={!!onToggleFavorite}
+              showSettingsPanel={showSettingsPanel}
+              hideAnswerMode={hideAnswerMode}
+              answerRevealed={answerRevealed}
+              submitResult={submitResult}
+              canSubmit={canSubmit}
+              isSubmitting={isSubmitting}
+              questionImageUrls={questionImageUrls}
+              questionTransitionStyle={questionTransitionStyle}
+              structuredAnswerSummaryNode={structuredAnswerSummaryNode}
+              browsePracticeButton={browsePracticeButton}
+              answerInputNode={answerInputNode}
+              submitResultCardNode={renderSubmitResultCard()}
+              browseExplanationNode={renderExplanation(true)}
+              practiceExplanationNode={renderExplanation()}
+              userNoteSectionNode={userNoteSectionNode}
+              onToggleFavorite={() => { void handleToggleFavorite(); }}
+              onOpenCropDialog={() => setCropDialogOpen(true)}
+              onToggleSettingsPanel={() => setShowSettingsPanel(!showSettingsPanel)}
+              onRefreshQuestion={onRefreshQuestion}
+              onRevealAnswer={() => setAnswerRevealed(true)}
+              onSubmit={() => { void handleSubmit(); }}
+            />
+          )}
         </div>
       </CustomScrollArea>
 

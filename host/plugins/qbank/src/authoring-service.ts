@@ -166,7 +166,8 @@ export function submitDocument(host: AuthoringHost, examId: string, document: Qu
 }
 
 export function commitDraftInTx(tx: import('../../../platform/storage/api.ts').SqlExecutor, jobId: string,
-  selectedLocalIds: string[], expectedVersion: number, ports?: QbankPorts): CommitReceipt {
+  selectedLocalIds: string[], expectedVersion: number, ports?: QbankPorts,
+  tagOverrides?: Record<string, string[]> | null): CommitReceipt {
     const draft: AuthoringDraft = readDraft(tx, jobId);
     const selected = new Set(selectedLocalIds);
     if (selectedLocalIds.length === 0 || selected.size !== selectedLocalIds.length) {
@@ -186,6 +187,19 @@ export function commitDraftInTx(tx: import('../../../platform/storage/api.ts').S
       throw new AuthoringValidation('该草稿不可提交');
     }
     validate(draft.document);
+    if (tagOverrides && typeof tagOverrides === 'object') {
+      for (const question of draft.document.questions) {
+        const override = tagOverrides[question.local_id];
+        if (Array.isArray(override)) {
+          const deduped: string[] = [];
+          for (const rawTag of override) {
+            const clean = typeof rawTag === 'string' ? rawTag.trim() : '';
+            if (clean && !deduped.includes(clean)) deduped.push(clean);
+          }
+          question.tags = deduped;
+        }
+      }
+    }
     if (selectedLocalIds.some(local => !draft.document.questions.some(question => question.local_id === local))) {
       throw new AuthoringValidation('所选题目不属于当前草稿');
     }
@@ -210,9 +224,9 @@ export function commitDraftInTx(tx: import('../../../platform/storage/api.ts').S
 }
 
 export function commitDraft(host: AuthoringHost, jobId: string, selectedLocalIds: string[],
-  expectedVersion: number): CommitReceipt {
+  expectedVersion: number, tagOverrides?: Record<string, string[]> | null): CommitReceipt {
   return invoke(() => host.db.transaction(tx =>
-    commitDraftInTx(tx, jobId, selectedLocalIds, expectedVersion, host)));
+    commitDraftInTx(tx, jobId, selectedLocalIds, expectedVersion, host, tagOverrides)));
 }
 
 export function updateMaterial(host: AuthoringHost, materialId: string, content: string,

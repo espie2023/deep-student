@@ -14,6 +14,7 @@ import type { LlmStreamingService } from '../api.ts';
 import { defaultSingleShotOptions, type SingleShotCompletion, type SingleShotOptions } from './single_shot_stream.ts';
 import { logInfo } from './logging.ts';
 import { removeKey } from './json_map.ts';
+import { isBaiduPaddleOcrVlConfig } from './baidu_ocr_api.ts';
 
 export type JsonObject = { [key: string]: JsonValue };
 
@@ -235,6 +236,11 @@ export async function runQuestionJson(
   userContent: JsonValue,
   cancel: AbortSignal | null = null,
 ): Promise<QuestionJsonCompletion> {
+  if (isBaiduPaddleOcrVlConfig(config)) {
+    throw AppError.validation(
+      '百度 PaddleOCR-VL 仅支持 OCR/文档解析阶段，不能作为题目结构化解析模型（请在「解析模型」中选择通用对话大模型）',
+    );
+  }
   const key = compatibilityKey(config);
   const timestamp = nowMs(deps);
   for (const [cachedKey, cachedAt] of JSON_UNSUPPORTED) {

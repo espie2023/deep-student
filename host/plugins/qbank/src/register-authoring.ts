@@ -55,9 +55,9 @@ export function registerAuthoring(deps: QbankPluginDeps): void {
       authoring.deleteMaterial(deps.authoringHost(), materialId, expectedVersion);
       return null;
     }));
-  ctx.commands.register<{ jobId: string; selectedLocalIds: string[]; expectedVersion: number }>(
-    'qbank_commit_authoring_draft', ({ jobId, selectedLocalIds, expectedVersion }) => serviceCall(() => {
-      const receipt = authoring.commitDraft(deps.authoringHost(), jobId, selectedLocalIds, expectedVersion);
+  ctx.commands.register<{ jobId: string; selectedLocalIds: string[]; expectedVersion: number; tagOverrides?: Record<string, string[]> | null }>(
+    'qbank_commit_authoring_draft', ({ jobId, selectedLocalIds, expectedVersion, tagOverrides }) => serviceCall(() => {
+      const receipt = authoring.commitDraft(deps.authoringHost(), jobId, selectedLocalIds, expectedVersion, tagOverrides);
       if (receipt.committed) {
         ctx.backendEvents.emit('qbank://changed', { exam_id: receipt.exam_id, reason: 'authoring_committed' });
       }

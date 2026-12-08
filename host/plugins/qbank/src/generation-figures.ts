@@ -119,7 +119,13 @@ export async function attachFigures(host: GenerationFiguresHost, raw: JsonObject
         }
         images.push({
           id: file.id, name, mime: 'image/png', hash: blob.hash,
-          role: field === 'materials' ? 'material' : isObject(fig) && fig.role === 'option' ? 'option' : 'question',
+          role: field === 'materials'
+            ? 'material'
+            : isObject(fig) && fig.role === 'option'
+              ? 'option'
+              : isObject(fig) && fig.role === 'explanation'
+                ? 'explanation'
+                : 'question',
         });
       }
       item.images = images as unknown as JsonValue;

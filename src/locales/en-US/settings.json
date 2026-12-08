@@ -200,6 +200,10 @@
         "anthropic_messages": {
           "label": "Anthropic Messages",
           "description": "Native Messages protocol for Claude, as well as MiniMax (official default), Zhipu, Moonshot, Xiaomi MiMo, and compatible gateways."
+        },
+        "baidu_paddleocr_vl": {
+          "label": "Baidu PaddleOCR-VL",
+          "description": "Baidu Cloud PaddleOCR-VL async document parsing API (OAuth2 API Key + Secret Key)."
         }
       },
       "model_name_hint": "Provide the exact model identifier used for API calls",
@@ -738,8 +742,14 @@
       "openai_chat_completions": "OpenAI Chat Completions",
       "openai_responses": "OpenAI Responses",
       "google_generate_content": "Google GenerateContent",
-      "anthropic_messages": "Anthropic Messages"
+      "anthropic_messages": "Anthropic Messages",
+      "baidu_paddleocr_vl": "Baidu PaddleOCR-VL"
     },
+    "baidu_ocr_hint": "Uses Baidu Cloud OAuth2 (API Key + Secret Key) and the async PaddleOCR-VL document parsing endpoints (/task & /task/query).",
+    "baidu_api_key_label": "API Key (client_id)",
+    "baidu_api_key_placeholder": "Enter Baidu Cloud API Key",
+    "baidu_secret_key_label": "Secret Key (client_secret)",
+    "baidu_secret_key_placeholder": "Enter Baidu Cloud Secret Key",
     "providers": {
       "openai": "OpenAI",
       "openai_codex": "OpenAI Codex",
@@ -759,6 +769,7 @@
       "opencode_go": "OpenCode Go",
       "grok": "xAI (Grok)",
       "ernie": "Baidu ERNIE",
+      "baidu_ocr": "Baidu Cloud OCR (PaddleOCR-VL)",
       "mistral": "Mistral",
       "openrouter": "OpenRouter",
       "ollama": "Ollama",
@@ -1376,6 +1387,15 @@
       "threshold": "PDF Text Threshold",
       "threshold_desc": "Text below this character count marks the PDF as scanned and triggers OCR",
       "threshold_suffix": " chars"
+    },
+    "exam_sheet_entry": {
+      "title": "Exam Sheet Import OCR Entry",
+      "mode_label": "Default Recognition Entry",
+      "mode_desc": "Choose the preferred OCR entry for exam sheet import; selecting Baidu PaddleOCR-VL prioritizes the configured Baidu Cloud document parsing service.",
+      "options": {
+        "default": "Default Entry (Priority-based scheduling)",
+        "baidu_paddleocr_vl": "Baidu PaddleOCR-VL"
+      }
     },
     "reset_success": "Settings reset to defaults",
     "tip": "OCR uses the configured OCR model for text recognition. For multi-page PDFs, pages are processed sequentially with resume support.",
@@ -3107,6 +3127,15 @@
   "pdf": {
     "title": "PDF Viewer Settings",
     "description": "Adjust PDF rendering performance and feature toggles",
+    "exam_sheet_entry": {
+      "title": "Exam Sheet Import OCR Entry",
+      "mode_label": "Default Recognition Entry",
+      "mode_desc": "Choose the preferred OCR entry for exam sheet import; selecting Baidu PaddleOCR-VL prioritizes the configured Baidu Cloud document parsing service.",
+      "options": {
+        "default": "Default Entry (Priority-based scheduling)",
+        "baidu_paddleocr_vl": "Baidu PaddleOCR-VL"
+      }
+    },
     "reset_success": "Settings reset to defaults",
     "pages": " pages",
     "performance": {
