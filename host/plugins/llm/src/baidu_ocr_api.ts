@@ -64,7 +64,7 @@ export function resolveBaiduTaskUrl(baseUrl?: string | null): string {
       return parsed.toString().replace(/\/+$/, '');
     }
   } catch {
-    // Fall through to raw trimmed URL
+    return trimmed;
   }
   return trimmed;
 }
@@ -229,6 +229,13 @@ export interface BaiduPageRichResult {
   figures: BaiduExtractedFigure[];
 }
 
+export interface BaiduDocumentPageRichResult {
+  /** 1-based page number within the submitted document. */
+  pageNumber: number;
+  text: string;
+  figures: BaiduExtractedFigure[];
+}
+
 function isBaiduErrorCode(code: number | string | undefined): boolean {
   return code !== undefined && code !== 0 && code !== '0';
 }
@@ -289,7 +296,9 @@ export function convertBaiduParseResultToPaddleJson(parseResult: BaiduParseResul
   });
 }
 
-export function extractBaiduFiguresFromParseResult(parseResult: BaiduParseResultJson): BaiduExtractedFigure[] {
+type BaiduParsePage = NonNullable<BaiduParseResultJson['pages']>[number];
+
+export function extractBaiduFiguresFromPage(page: BaiduParsePage): BaiduExtractedFigure[] {
   const figures: BaiduExtractedFigure[] = [];
   const seenKeys = new Set<string>();
   const clamp01 = (v: number): number => Math.round(Math.max(0, Math.min(1, v)) * 10_000) / 10_000;
@@ -323,44 +332,92 @@ export function extractBaiduFiguresFromParseResult(parseResult: BaiduParseResult
     });
   };
 
-  for (const page of parseResult.pages ?? []) {
-    const pageWidth = typeof page.meta?.page_width === 'number' && page.meta.page_width > 0
-      ? page.meta.page_width
-      : null;
-    const pageHeight = typeof page.meta?.page_height === 'number' && page.meta.page_height > 0
-      ? page.meta.page_height
-      : null;
+  const pageWidth = typeof page.meta?.page_width === 'number' && page.meta.page_width > 0
+    ? page.meta.page_width
+    : null;
+  const pageHeight = typeof page.meta?.page_height === 'number' && page.meta.page_height > 0
+    ? page.meta.page_height
+    : null;
 
-    const imageMetaByLayoutId = new Map<string, { description?: string }>();
-    for (const img of page.images ?? []) {
-      if (img.layout_id) {
-        imageMetaByLayoutId.set(img.layout_id, { description: img.image_description });
-      }
-    }
-
-    let lastText = '';
-    for (const layout of page.layouts ?? []) {
-      const t = (layout.type ?? '').trim().toLowerCase();
-      if (t === 'image' || t === 'chart') {
-        const meta = layout.layout_id ? imageMetaByLayoutId.get(layout.layout_id) : undefined;
-        pushPosition(layout.position, pageWidth, pageHeight, t, meta?.description, lastText || undefined);
-      } else if (typeof layout.text === 'string' && layout.text.trim()) {
-        const clean = layout.text.trim().replace(/\s+/g, ' ');
-        lastText = clean.slice(-80);
-      }
-    }
-
-    for (const img of page.images ?? []) {
-      pushPosition(img.position, pageWidth, pageHeight, 'image', img.image_description);
+  const imageMetaByLayoutId = new Map<string, { description?: string }>();
+  for (const img of page.images ?? []) {
+    if (img.layout_id) {
+      imageMetaByLayoutId.set(img.layout_id, { description: img.image_description });
     }
   }
+
+  let lastText = '';
+  for (const layout of page.layouts ?? []) {
+    const t = (layout.type ?? '').trim().toLowerCase();
+    if (t === 'image' || t === 'chart') {
+      const meta = layout.layout_id ? imageMetaByLayoutId.get(layout.layout_id) : undefined;
+      pushPosition(layout.position, pageWidth, pageHeight, t, meta?.description, lastText || undefined);
+    } else if (typeof layout.text === 'string' && layout.text.trim()) {
+      const clean = layout.text.trim().replace(/\s+/g, ' ');
+      lastText = clean.slice(-80);
+    }
+  }
+
+  for (const img of page.images ?? []) {
+    pushPosition(img.position, pageWidth, pageHeight, 'image', img.image_description);
+  }
   return figures;
+}
+
+export function extractBaiduFiguresFromParseResult(parseResult: BaiduParseResultJson): BaiduExtractedFigure[] {
+  const figures: BaiduExtractedFigure[] = [];
+  for (const page of parseResult.pages ?? []) {
+    figures.push(...extractBaiduFiguresFromPage(page));
+  }
+  return figures;
+}
+
+function extractBaiduPageText(page: BaiduParsePage): string {
+  if (typeof page.text === 'string' && page.text.trim()) {
+    return page.text.trim();
+  }
+  const tableMap = new Map<string, string>();
+  for (const table of page.tables ?? []) {
+    if (table.layout_id && typeof table.markdown === 'string' && table.markdown.trim()) {
+      tableMap.set(table.layout_id, table.markdown.trim());
+    }
+  }
+  const parts: string[] = [];
+  for (const layout of page.layouts ?? []) {
+    const t = (layout.type ?? '').trim().toLowerCase();
+    if (t === 'table' && layout.layout_id && tableMap.has(layout.layout_id)) {
+      parts.push(tableMap.get(layout.layout_id)!);
+    } else if (typeof layout.text === 'string' && layout.text.trim()) {
+      parts.push(layout.text.trim());
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+export function extractBaiduDocumentPagesFromParseResult(
+  parseResult: BaiduParseResultJson,
+): BaiduDocumentPageRichResult[] {
+  const pages = Array.isArray(parseResult.pages) ? parseResult.pages : [];
+  const zeroBased = pages.some((p) => p.page_num === 0);
+  return pages.map((page, index) => {
+    const rawNum = page.page_num;
+    const pageNumber = typeof rawNum === 'number' && Number.isInteger(rawNum) && rawNum >= 0
+      ? (zeroBased ? rawNum + 1 : rawNum)
+      : index + 1;
+    return {
+      pageNumber,
+      text: extractBaiduPageText(page),
+      figures: extractBaiduFiguresFromPage(page),
+    };
+  });
 }
 
 export interface BaiduOcrCallOptions {
   signal?: AbortSignal;
   pollIntervalMs?: number;
   maxWaitMs?: number;
+  fileName?: string;
+  onPoll?: (status: string, elapsedMs: number) => void;
 }
 
 async function submitAndPollBaiduTask(
@@ -371,7 +428,9 @@ async function submitAndPollBaiduTask(
   options: BaiduOcrCallOptions = {},
 ): Promise<{ markdownUrl?: string; parseResultUrl?: string }> {
   const { clientId, secretKey } = extractBaiduCredentials(apiKey, config.headers);
-  const { base64, fileName } = parseDataUrl(dataUrl);
+  const parsed = parseDataUrl(dataUrl);
+  const base64 = parsed.base64;
+  const fileName = options.fileName?.trim() || parsed.fileName;
   const taskUrl = resolveBaiduTaskUrl(config.baseUrl);
   const accessToken = await fetchBaiduAccessToken(
     fetcher,
@@ -395,29 +454,52 @@ async function submitAndPollBaiduTask(
 
   const submitUrl = new URL(taskUrl);
   submitUrl.searchParams.set('access_token', accessToken);
+  const encodedBody = submitParams.toString();
   const submitResp = await fetcher(submitUrl.toString(), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
       Accept: 'application/json',
     },
-    body: submitParams.toString(),
+    body: encodedBody,
     signal: options.signal,
   });
 
-  const submitJson = (await submitResp.json().catch(() => null)) as BaiduTaskSubmitResponse | null;
+  const submitRawText = await submitResp.text().catch(() => '');
+  let submitJson: BaiduTaskSubmitResponse | null = null;
+  try {
+    submitJson = submitRawText ? (JSON.parse(submitRawText) as BaiduTaskSubmitResponse) : null;
+  } catch {
+    submitJson = null;
+  }
   if (!submitResp.ok || isBaiduErrorCode(submitJson?.error_code) || !submitJson?.result?.task_id) {
-    const detail = submitJson?.error_msg || `HTTP ${submitResp.status}`;
+    const codePart = submitJson?.error_code !== undefined ? `[${submitJson.error_code}] ` : '';
+    const snippet = submitRawText.trim().slice(0, 200);
+    const reqId = submitResp.headers?.get?.('x-bce-request-id') ?? submitResp.headers?.get?.('x-request-id') ?? '';
+    const bodyMb = (encodedBody.length / (1024 * 1024)).toFixed(2);
+    const metaPart = `(${fileName}, body=${bodyMb}MiB${reqId ? `, reqId=${reqId}` : ''})`;
+    const detail = submitJson?.error_msg
+      ? `${codePart}${submitJson.error_msg} ${metaPart}`
+      : `HTTP ${submitResp.status} ${metaPart}${snippet ? `: ${snippet}` : ''}`;
     throw Object.assign(
       AppError.llm(`百度 PaddleOCR-VL 提交任务失败: ${detail}`),
-      { details: { status: submitResp.status } },
+      {
+        details: {
+          status: submitResp.status,
+          error_code: submitJson?.error_code ?? null,
+          file_name: fileName,
+          body_bytes: encodedBody.length,
+          ...(reqId ? { request_id: reqId } : {}),
+        },
+      },
     );
   }
 
   const taskId = submitJson.result.task_id;
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const maxWaitMs = options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS;
-  const deadline = Date.now() + maxWaitMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + maxWaitMs;
 
   // 2. Poll task/query until success/failed
   const queryUrl = new URL(`${taskUrl}/query`);
@@ -441,16 +523,27 @@ async function submitAndPollBaiduTask(
       signal: options.signal,
     });
 
-    const queryJson = (await queryResp.json().catch(() => null)) as BaiduTaskQueryResponse | null;
+    const queryRawText = await queryResp.text().catch(() => '');
+    let queryJson: BaiduTaskQueryResponse | null = null;
+    try {
+      queryJson = queryRawText ? (JSON.parse(queryRawText) as BaiduTaskQueryResponse) : null;
+    } catch {
+      queryJson = null;
+    }
     if (!queryResp.ok || isBaiduErrorCode(queryJson?.error_code)) {
-      const detail = queryJson?.error_msg || `HTTP ${queryResp.status}`;
+      const codePart = queryJson?.error_code !== undefined ? `[${queryJson.error_code}] ` : '';
+      const snippet = queryRawText.trim().slice(0, 200);
+      const detail = queryJson?.error_msg
+        ? `${codePart}${queryJson.error_msg}`
+        : `HTTP ${queryResp.status}${snippet ? `: ${snippet}` : ''}`;
       throw Object.assign(
         AppError.llm(`百度 PaddleOCR-VL 查询任务失败: ${detail}`),
-        { details: { status: queryResp.status } },
+        { details: { status: queryResp.status, error_code: queryJson?.error_code ?? null } },
       );
     }
 
     const status = queryJson?.result?.status;
+    options.onPoll?.(status ?? 'pending', Date.now() - startedAt);
     if (status === 'failed') {
       throw AppError.llm(`百度 PaddleOCR-VL 解析失败: ${queryJson?.result?.task_error || '任务执行失败'}`);
     }
@@ -537,4 +630,36 @@ export async function recognizeBaiduPaddlePageWithFigures(
     throw AppError.llm('百度 PaddleOCR-VL 任务成功但未返回有效解析结果');
   }
   return { text, figures };
+}
+
+const DEFAULT_DOCUMENT_POLL_INTERVAL_MS = 5_000;
+const DEFAULT_DOCUMENT_MAX_WAIT_MS = 600_000;
+
+export async function recognizeBaiduPaddleDocumentWithFigures(
+  fetcher: typeof fetch,
+  config: { baseUrl?: string | null; headers?: Record<string, string> | null; extraBody?: Record<string, unknown> | null },
+  apiKey: string,
+  dataUrl: string,
+  options: BaiduOcrCallOptions = {},
+): Promise<BaiduDocumentPageRichResult[]> {
+  const { parseResultUrl } = await submitAndPollBaiduTask(fetcher, config, apiKey, dataUrl, {
+    ...options,
+    pollIntervalMs: options.pollIntervalMs ?? DEFAULT_DOCUMENT_POLL_INTERVAL_MS,
+    maxWaitMs: options.maxWaitMs ?? DEFAULT_DOCUMENT_MAX_WAIT_MS,
+  });
+
+  if (!parseResultUrl) {
+    throw AppError.llm('百度 PaddleOCR-VL 文档解析成功但未返回 parse_result_url');
+  }
+
+  const jsonResp = await fetcher(parseResultUrl, { method: 'GET', signal: options.signal });
+  if (!jsonResp.ok) {
+    throw AppError.llm(`百度 PaddleOCR-VL 下载文档解析结果失败: HTTP ${jsonResp.status}`);
+  }
+  const parseResult = (await jsonResp.json()) as BaiduParseResultJson;
+  const pages = extractBaiduDocumentPagesFromParseResult(parseResult);
+  if (pages.length === 0) {
+    throw AppError.llm('百度 PaddleOCR-VL 文档解析成功但返回页列表为空');
+  }
+  return pages;
 }

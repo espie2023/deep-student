@@ -71,7 +71,9 @@ export function importCommandDepsOf(ctx: Context, registry: QuestionImportCancel
       scoped: (bundle, ranges) => scopedBundle(bundle, ranges),
       resolveAuthoringConfig: modelConfigId => runner().resolveAuthoringConfig(modelConfigId),
       runOcr: (bundle, ocrConfigId, progress, cancel) => runner().runOcr!(bundle, ocrConfigId, progress, cancel),
-      runDocument: (bundle, config, cancel, ocrResult) => runner().runDocument(bundle, config, cancel, ocrResult),
+      measurePageBytes: bundle => runner().measurePageBytes!(bundle),
+      runDocument: (bundle, config, cancel, ocrResult, options) =>
+        runner().runDocument(bundle, config, cancel, ocrResult, options),
     };
     return {
       db, blobsDir, exams: repos.exams, questions: repos.questions,

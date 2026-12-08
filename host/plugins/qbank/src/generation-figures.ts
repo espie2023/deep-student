@@ -48,6 +48,18 @@ export function loadPageImageBytes(host: GenerationFiguresHost, blobHash: string
   }
 }
 
+/** 仅通过 stat 读取 VFS blob 字节大小（不加载文件本体），失败时返回 null。 */
+export function tryMeasurePageImageBytes(host: GenerationFiguresHost, blobHash: string): number | null {
+  try {
+    const blobPath = host.repos.blobs.getBlobPath(host.db, host.blobsDir, blobHash);
+    if (blobPath === null) return null;
+    const size = qbankLocalRuntime().stat(blobPath).size;
+    return Number.isFinite(size) && size >= 0 ? size : null;
+  } catch {
+    return null;
+  }
+}
+
 function isObject(value: JsonValue | undefined): value is JsonObject {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }

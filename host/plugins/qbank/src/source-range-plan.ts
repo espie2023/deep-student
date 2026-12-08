@@ -9,7 +9,10 @@ export class SourcePlanValidation extends Error {}
 export const SOURCE_RANGE_PLAN_SCHEMA_VERSION = 1;
 export const SOURCE_RANGE_PLAN_REQUIRED_CODE = 'SOURCE_RANGE_PLAN_REQUIRED';
 
-export type SourceLimitReason = 'context_window' | 'image_count' | 'request_size';
+export type SourceLimitReason = 'context_window' | 'image_count' | 'request_size' | 'output_limit';
+
+/** 413 / 图片页图场景下保守单批请求体字节上限（24 MiB，留足 base64 + JSON 文本余量，稳低于 48 MiB）。 */
+export const DEFAULT_MAX_REQUEST_BYTES_PER_RANGE = 24 * 1024 * 1024;
 
 export interface SourcePage {
   source_id: string;
@@ -56,6 +59,8 @@ export interface SourceRangePlan {
 export interface RangePlanOptions {
   max_pages_per_range: number;
   max_estimated_tokens_per_range: number | null;
+  max_request_bytes_per_range?: number | null;
+  page_byte_sizes?: ReadonlyMap<string, number> | null;
 }
 
 export function defaultRangePlanOptions(): RangePlanOptions {
@@ -65,6 +70,8 @@ export function defaultRangePlanOptions(): RangePlanOptions {
 export function afterProviderLimitOptions(config: {
   context_window?: number | null;
   max_output_tokens: number;
+  page_byte_sizes?: ReadonlyMap<string, number> | null;
+  max_request_bytes_per_range?: number | null;
 }): RangePlanOptions {
   let budget: number | null = null;
   if (config.context_window !== null && config.context_window !== undefined) {
@@ -73,20 +80,31 @@ export function afterProviderLimitOptions(config: {
     const base = window >= output ? window - output : 0;
     budget = Math.floor(base * 4 / 5);
   }
+  const hasByteSizes = config.page_byte_sizes !== null && config.page_byte_sizes !== undefined
+    && config.page_byte_sizes.size > 0;
+  const maxBytes = config.max_request_bytes_per_range !== undefined
+    ? config.max_request_bytes_per_range
+    : (hasByteSizes ? DEFAULT_MAX_REQUEST_BYTES_PER_RANGE : null);
   return {
     max_pages_per_range: 20,
     max_estimated_tokens_per_range: budget !== null && budget > 0 ? budget : null,
+    ...(hasByteSizes ? { page_byte_sizes: config.page_byte_sizes } : {}),
+    ...(maxBytes !== null && maxBytes > 0 ? { max_request_bytes_per_range: maxBytes } : {}),
   };
 }
 
 export function limitReasonCode(reason: SourceLimitReason): string {
   return reason === 'context_window' ? 'CONTEXT_LIMIT'
-    : reason === 'image_count' ? 'PROVIDER_IMAGE_LIMIT' : 'PROVIDER_REQUEST_SIZE_LIMIT';
+    : reason === 'image_count' ? 'PROVIDER_IMAGE_LIMIT'
+    : reason === 'output_limit' ? 'PROVIDER_OUTPUT_LIMIT'
+    : 'PROVIDER_REQUEST_SIZE_LIMIT';
 }
 
 export function limitReasonDescription(reason: SourceLimitReason): string {
   return reason === 'context_window' ? '模型上下文窗口无法容纳完整来源'
-    : reason === 'image_count' ? '供应商单次请求图片数量受限' : '供应商单次请求体大小受限';
+    : reason === 'image_count' ? '供应商单次请求图片数量受限'
+    : reason === 'output_limit' ? '单次解析输出超出模型上限'
+    : '供应商单次请求体大小受限';
 }
 
 const CONTEXT_WINDOW_NEEDLES = [
@@ -132,36 +150,68 @@ export function detectProviderLimit(error: {
   return null;
 }
 
+/** 识别可触发范围计划的原因：包含供应商输入超限，以及多页文档输出被模型上限截断（INCOMPLETE_OUTPUT）。 */
+export function detectRangePlanReason(error: {
+  message: string;
+  details: unknown;
+}): SourceLimitReason | null {
+  const limit = detectProviderLimit(error);
+  if (limit !== null) return limit;
+  const details = error.details !== null && typeof error.details === 'object' && !Array.isArray(error.details)
+    ? error.details as Record<string, unknown> : null;
+  if (details?.code === 'INCOMPLETE_OUTPUT') return 'output_limit';
+  return null;
+}
+
 function pageKey(sourceId: string, page: number): string {
   return `${sourceId}\u0000${page}`;
+}
+
+export function pageSizeKey(sourceId: string, page: number): string {
+  return pageKey(sourceId, page);
 }
 
 function chars(text: string): string[] {
   return Array.from(text);
 }
 
-function firstLine(text: string): string | null {
-  for (const line of text.split('\n')) {
-    if (line.trim() !== '') return line;
-  }
-  return null;
+function isPageNumberLine(trimmed: string): boolean {
+  if (/^\d{1,5}$/.test(trimmed)) return true;
+  if (/^[-—–·•\s]*\d{1,5}[-—–·•\s]*$/.test(trimmed)) return true;
+  if (/^(?:第\s*\d{1,5}\s*页|p\.?\s*\d{1,5}|page\s*\d{1,5}|\d{1,5}\s*\/\s*\d{1,5})$/i.test(trimmed)) return true;
+  return false;
 }
 
-function detectChapterHeading(text: string): string | null {
-  const first = firstLine(text);
-  if (first === null) return null;
-  const trimmed = first.trim();
+function candidateLeadingLines(text: string, maxLines = 4): string[] {
+  const result: string[] = [];
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed === '') continue;
+    if (isPageNumberLine(trimmed)) continue;
+    result.push(trimmed);
+    if (result.length >= maxLines) break;
+  }
+  return result;
+}
+
+function matchChapterHeadingLine(trimmed: string): string | null {
   if (trimmed === '' || chars(trimmed).length > 80) return null;
   const plain = trimmed.replace(/^#+/, '').trim();
   if (trimmed.startsWith('#') && plain !== '' && chars(plain).length <= 60) return plain;
   const lower = plain.toLowerCase();
   if (plain.startsWith('第')) {
     const head = chars(plain).slice(0, 16).join('');
-    if (['章', '节', '单元', '部分', '篇'].some(marker => head.includes(marker))) return plain;
+    if (['章', '节', '单元', '部分', '篇', '讲', '课时', '专题', '模块'].some(marker => head.includes(marker))) {
+      return plain;
+    }
+  }
+  if (/^(?:题型|专题|模块|考点)\s*[0-9一二三四五六七八九十百零〇]+/.test(plain)) {
+    return plain;
   }
   const chineseNumber = '一二三四五六七八九十百零〇';
   if (plain.length > 0 && chineseNumber.includes(plain[0]!) && plain.includes('、')
-    && ['选择', '填空', '判断', '阅读', '解答', '作文', '答案', '解析', '练习', '综合']
+    && ['选择', '填空', '判断', '阅读', '解答', '作文', '答案', '解析', '练习', '综合',
+      '考点', '训练', '检测', '评估', '复习', '进阶', '基础', '提升']
       .some(word => plain.includes(word))) {
     return plain;
   }
@@ -173,13 +223,21 @@ function detectChapterHeading(text: string): string | null {
   return null;
 }
 
+function detectChapterHeading(text: string): string | null {
+  for (const line of candidateLeadingLines(text, 3)) {
+    const heading = matchChapterHeadingLine(line);
+    if (heading !== null) return heading;
+  }
+  return null;
+}
+
 function isAnswerSection(label: string): boolean {
   const lower = label.toLowerCase();
   return ['答案', '解析', 'answer key', 'answers', 'solutions'].some(needle => lower.includes(needle));
 }
 
 function startsWithContinuation(text: string): boolean {
-  const first = (firstLine(text) ?? '').trim().toLowerCase();
+  const first = (candidateLeadingLines(text, 1)[0] ?? '').toLowerCase();
   return ['（续）', '(续)', '续表', '接上页', '续上页', 'continued', '续：']
     .some(needle => first.includes(needle));
 }
@@ -194,6 +252,15 @@ function estimatePageTokens(text: string): number {
   return Math.floor(chars(text).length / 3) + 1600;
 }
 
+export function estimatePageRequestBytes(
+  rawImageBytes: number,
+  text: string,
+): number {
+  const base64Bytes = rawImageBytes > 0 ? Math.ceil(rawImageBytes / 3) * 4 + 256 : 0;
+  const textBytes = text.length * 3 + 256;
+  return base64Bytes + textBytes;
+}
+
 interface Segment {
   source_id: string;
   start: number;
@@ -203,6 +270,7 @@ interface Segment {
   ends_safe: boolean;
   forced_split: boolean;
   estimated_tokens: number;
+  estimated_bytes: number;
 }
 
 function segmentLength(segment: Segment): number {
@@ -210,11 +278,14 @@ function segmentLength(segment: Segment): number {
 }
 
 function buildSegments(sourceId: string, pages: number[], pageText: Map<string, string>,
+  pageByteSizes: ReadonlyMap<string, number> | null | undefined,
   warnings: string[]): Segment[] {
   const segments: Segment[] = [];
   let current: Segment | null = null;
   for (const [index, page] of pages.entries()) {
-    const text = pageText.get(pageKey(sourceId, page)) ?? '';
+    const key = pageKey(sourceId, page);
+    const text = pageText.get(key) ?? '';
+    const pageBytes = estimatePageRequestBytes(pageByteSizes?.get(key) ?? 0, text);
     const label = detectChapterHeading(text);
     const continuation = startsWithContinuation(text);
     const previousForward = index > 0
@@ -230,10 +301,12 @@ function buildSegments(sourceId: string, pages: number[], pageText: Map<string, 
         source_id: sourceId, start: page, end: page, labels: label === null ? [] : [label],
         starts_safe: startsSafe, ends_safe: false, forced_split: false,
         estimated_tokens: estimatePageTokens(text),
+        estimated_bytes: pageBytes,
       };
     } else if (current !== null) {
       current.end = page;
       current.estimated_tokens += estimatePageTokens(text);
+      current.estimated_bytes += pageBytes;
       if (label !== null) current.labels.push(label);
     }
   }
@@ -243,6 +316,16 @@ function buildSegments(sourceId: string, pages: number[], pageText: Map<string, 
     segments[index]!.ends_safe = next === undefined || next.starts_safe;
   }
   return segments;
+}
+
+function estimateRangeBytes(sourceId: string, start: number, end: number,
+  pageText: Map<string, string>, pageByteSizes?: ReadonlyMap<string, number> | null): number {
+  let total = 0;
+  for (let page = start; page <= end; page += 1) {
+    const key = pageKey(sourceId, page);
+    total += estimatePageRequestBytes(pageByteSizes?.get(key) ?? 0, pageText.get(key) ?? '');
+  }
+  return total;
 }
 
 function estimateRangeTokens(sourceId: string, start: number, end: number,
@@ -356,24 +439,34 @@ export function planSourceRanges(bundle: SourceBundle, reason: SourceLimitReason
 
   const maxPages = options.max_pages_per_range;
   const budget = options.max_estimated_tokens_per_range;
+  const pageByteSizes = options.page_byte_sizes ?? null;
+  const byteBudget = options.max_request_bytes_per_range != null && options.max_request_bytes_per_range > 0
+    ? options.max_request_bytes_per_range : null;
   const ranges: Segment[] = [];
   for (const sourceId of sourceIds) {
     const pages = pagesBySource.get(sourceId)!;
-    const segments = buildSegments(sourceId, pages, pageText, warnings);
+    const segments = buildSegments(sourceId, pages, pageText, pageByteSizes, warnings);
     const chunks: Segment[] = [];
     for (const segment of segments) {
       if (segmentLength(segment) > maxPages
-        || (budget !== null && segment.estimated_tokens > budget)) {
+        || (budget !== null && segment.estimated_tokens > budget)
+        || (byteBudget !== null && segment.estimated_bytes > byteBudget)) {
         warnings.push(`${sourceId} 第 ${segment.start}–${segment.end} 页的章节超过单批预算，`
           + '只能在页边界强制切分；题组/材料/答案依赖未被证明安全');
         let chunkStart = segment.start;
         while (chunkStart <= segment.end) {
           let chunkEnd = chunkStart;
           let chunkTokens = 0;
+          let chunkBytes = 0;
           while (chunkEnd <= segment.end && chunkEnd - chunkStart <= maxPages - 1) {
-            const pageTokens = estimatePageTokens(pageText.get(pageKey(sourceId, chunkEnd)) ?? '');
+            const key = pageKey(sourceId, chunkEnd);
+            const text = pageText.get(key) ?? '';
+            const pageTokens = estimatePageTokens(text);
+            const pageBytes = estimatePageRequestBytes(pageByteSizes?.get(key) ?? 0, text);
             if (chunkEnd > chunkStart && budget !== null && chunkTokens + pageTokens > budget) break;
+            if (chunkEnd > chunkStart && byteBudget !== null && chunkBytes + pageBytes > byteBudget) break;
             chunkTokens += pageTokens;
+            chunkBytes += pageBytes;
             chunkEnd += 1;
           }
           const end = chunkEnd - 1;
@@ -383,6 +476,7 @@ export function planSourceRanges(bundle: SourceBundle, reason: SourceLimitReason
             labels: [...segment.labels], starts_safe: chunkStart === segment.start && segment.starts_safe,
             ends_safe: end === segment.end && segment.ends_safe, forced_split: true,
             estimated_tokens: estimateRangeTokens(sourceId, chunkStart, end, pageText),
+            estimated_bytes: estimateRangeBytes(sourceId, chunkStart, end, pageText, pageByteSizes),
           });
           if (end >= segment.end) break;
           chunkStart = end + 1;
@@ -395,12 +489,14 @@ export function planSourceRanges(bundle: SourceBundle, reason: SourceLimitReason
     let current: Segment | null = null;
     for (const chunk of chunks) {
       const fits = current !== null && segmentLength(current) + segmentLength(chunk) <= maxPages
-        && (budget === null || current.estimated_tokens + chunk.estimated_tokens <= budget);
+        && (budget === null || current.estimated_tokens + chunk.estimated_tokens <= budget)
+        && (byteBudget === null || current.estimated_bytes + chunk.estimated_bytes <= byteBudget);
       if (fits && current !== null) {
         current.end = chunk.end;
         current.labels.push(...chunk.labels);
         current.forced_split = current.forced_split || chunk.forced_split;
         current.estimated_tokens += chunk.estimated_tokens;
+        current.estimated_bytes += chunk.estimated_bytes;
         current.ends_safe = chunk.ends_safe;
       } else {
         if (current !== null) ranges.push(current);
@@ -436,7 +532,12 @@ export function planSourceRanges(bundle: SourceBundle, reason: SourceLimitReason
 }
 
 export function planAfterProviderLimit(bundle: SourceBundle, reason: SourceLimitReason,
-  config: { context_window?: number | null; max_output_tokens: number }): SourceRangePlan {
+  config: {
+    context_window?: number | null;
+    max_output_tokens: number;
+    page_byte_sizes?: ReadonlyMap<string, number> | null;
+    max_request_bytes_per_range?: number | null;
+  }): SourceRangePlan {
   return planSourceRanges(bundle, reason, afterProviderLimitOptions(config));
 }
 

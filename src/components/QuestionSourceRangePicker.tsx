@@ -24,6 +24,7 @@ export interface QuestionSourcePlannedRange {
 
 export interface QuestionSourceRangePlan {
   schema_version?: number;
+  reason?: string;
   total_pages?: number;
   ranges: QuestionSourcePlannedRange[];
   warnings: string[];
@@ -51,6 +52,25 @@ interface SourceRangeFailure {
   plan: QuestionSourceRangePlan;
   sources: QuestionSourceDescriptor[];
   sessionId?: string;
+  reason?: string;
+}
+
+const RETRY_WHOLE_BLOCKED_REASONS = new Set([
+  'request_size',
+  'provider_request_size_limit',
+  'image_count',
+  'provider_image_limit',
+]);
+
+/** 单次请求体或图片数硬受限时，重试整个来源必然再次失败，应隐藏「重试整个来源」按钮。 */
+export function shouldHideRetryWholeSource(
+  failure: Pick<SourceRangeFailure, 'reason' | 'plan'> | null | undefined,
+): boolean {
+  if (!failure) return false;
+  const candidates = [failure.reason, failure.plan?.reason];
+  return candidates.some(
+    value => typeof value === 'string' && RETRY_WHOLE_BLOCKED_REASONS.has(value.trim().toLowerCase()),
+  );
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -103,9 +123,12 @@ export function readQuestionSourceRangeFailure(error: unknown): SourceRangeFailu
       page_count: pageCount === null ? null : positivePage(pageCount) ? pageCount : undefined,
     }];
   }) : [];
+  const planReason = typeof rawPlan.reason === 'string' && rawPlan.reason.trim() ? rawPlan.reason.trim() : undefined;
+  const detailReason = typeof details.reason === 'string' && details.reason.trim() ? details.reason.trim() : undefined;
   return {
     plan: {
       ranges,
+      reason: planReason,
       warnings: Array.isArray(rawPlan.warnings)
         ? rawPlan.warnings.filter((warning): warning is string => typeof warning === 'string') : [],
       total_pages: positivePage(rawPlan.total_pages) ? rawPlan.total_pages : undefined,
@@ -114,6 +137,7 @@ export function readQuestionSourceRangeFailure(error: unknown): SourceRangeFailu
     },
     sources,
     sessionId: typeof details.session_id === 'string' ? details.session_id : undefined,
+    reason: detailReason ?? planReason,
   };
 }
 
@@ -210,10 +234,46 @@ export function QuestionSourceRangePicker({
     setRows(previous => previous.map(row => row.key === key ? { ...row, ...patch } : row));
   };
   const sourceIds = [...new Set(rows.map(row => row.source.source_id))];
+  const allChecked = rows.length > 0 && rows.every(row => row.checked);
+  const anyChecked = rows.some(row => row.checked);
+  const setAllChecked = (checked: boolean) => {
+    setRows(previous => previous.map(row => ({ ...row, checked })));
+  };
 
   return (
     <section className="min-w-0 space-y-3 border-t border-border/50 pt-3" data-testid="question-source-range-picker">
-      <h3 className="text-sm font-medium">{t('uploader.ranges.title', { defaultValue: 'Original source ranges' })}</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-medium">{t('uploader.ranges.title', { defaultValue: 'Original source ranges' })}</h3>
+        {rows.length > 0 && (
+          <div className="flex items-center gap-2 text-xs">
+            <button
+              type="button"
+              disabled={disabled || allChecked}
+              data-testid="source-range-select-all"
+              onClick={() => setAllChecked(true)}
+              className="text-primary underline-offset-4 hover:underline disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {t('uploader.ranges.select_all', { defaultValue: 'Select all suggested ranges' })}
+            </button>
+            {anyChecked && (
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="source-range-clear-all"
+                onClick={() => setAllChecked(false)}
+                className="text-muted-foreground underline-offset-4 hover:text-foreground hover:underline disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {t('uploader.ranges.clear_all', { defaultValue: 'Clear selection' })}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground" data-testid="source-range-batch-hint">
+        {t('uploader.ranges.batch_hint', {
+          defaultValue: 'Select one or more ranges. Multiple selected ranges will be processed in batches and merged automatically.',
+        })}
+      </p>
       {plan.warnings.length > 0 && (
         <ul className="list-inside list-disc space-y-1 break-words text-xs text-warning" aria-label={t('uploader.ranges.warnings', { defaultValue: 'Range plan warnings' })}>
           {plan.warnings.map((warning, index) => <li key={index}>{warning}</li>)}

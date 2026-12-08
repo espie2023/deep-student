@@ -47,6 +47,7 @@ import {
   QuestionSourceCoverage,
   QuestionSourceRangePicker,
   readQuestionSourceRangeFailure,
+  shouldHideRetryWholeSource,
   type QuestionSourceCoverageEntry,
   type QuestionSourceDescriptor,
   type QuestionSourceImportMetadata,
@@ -1816,7 +1817,7 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
                   {t('common:actions.back')}
                 </DsButton>
               )}
-              {rangeFailure && (
+              {rangeFailure && !shouldHideRetryWholeSource(rangeFailure) && (
                 <DsButton variant="secondary" onClick={() => void handleStartProcess()}
                   data-testid="exam-uploader-retry-whole" className="min-w-0 flex-1 whitespace-normal gap-2" disabled={isLLMProcessing}>
                   <ArrowClockwise size={16} className="shrink-0" />

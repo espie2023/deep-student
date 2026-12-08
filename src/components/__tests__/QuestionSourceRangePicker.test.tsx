@@ -43,6 +43,7 @@ import {
   QuestionSourceCoverage,
   QuestionSourceRangePicker,
   readQuestionSourceRangeFailure,
+  shouldHideRetryWholeSource,
   type QuestionSourceDescriptor,
   type QuestionSourceRangePlan,
 } from '../QuestionSourceRangePicker';
@@ -152,6 +153,37 @@ describe('QuestionSourceRangePicker', () => {
     expect(screen.getByText('Partial source only. The full document has not been processed.')).toBeInTheDocument();
     expect(screen.getByText('Processed source units: 2 / 3')).toBeInTheDocument();
     expect(screen.getByText('Not processed')).toBeInTheDocument();
+  });
+
+  it('supports selecting and clearing all suggested ranges in one click and hides retry-whole on request_size/image_count', async () => {
+    const onChange = vi.fn();
+    render(<QuestionSourceRangePicker plan={plan} sources={sources} onChange={onChange} />);
+    expect(screen.getByTestId('source-range-batch-hint')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('source-range-select-all'));
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith([
+      { source_id: 'file1_s1', start_page: 1, end_page: 20 },
+      { source_id: 'file1_s1', start_page: 21, end_page: 25 },
+      { source_id: 'file2_s1', start_page: null, end_page: null },
+      { source_id: 'file3_s1', start_page: 1, end_page: 2 },
+    ], true));
+    fireEvent.click(screen.getByTestId('source-range-clear-all'));
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith([], false));
+
+    const reqSizeErr = readQuestionSourceRangeFailure({
+      message: '413 Request Entity Too Large',
+      details: { code: 'SOURCE_RANGE_PLAN_REQUIRED', reason: 'PROVIDER_REQUEST_SIZE_LIMIT', plan: { ...plan, reason: 'request_size' }, sources },
+    });
+    expect(shouldHideRetryWholeSource(reqSizeErr)).toBe(true);
+    const imgLimitErr = readQuestionSourceRangeFailure({
+      message: 'too many images',
+      details: { code: 'SOURCE_RANGE_PLAN_REQUIRED', reason: 'PROVIDER_IMAGE_LIMIT', plan: { ...plan, reason: 'image_count' }, sources },
+    });
+    expect(shouldHideRetryWholeSource(imgLimitErr)).toBe(true);
+    const ctxLimitErr = readQuestionSourceRangeFailure({
+      message: 'context limit',
+      details: { code: 'SOURCE_RANGE_PLAN_REQUIRED', reason: 'CONTEXT_LIMIT', plan: { ...plan, reason: 'context_window' }, sources },
+    });
+    expect(shouldHideRetryWholeSource(ctxLimitErr)).toBe(false);
   });
 });
 
@@ -271,5 +303,29 @@ describe('ExamSheetUploader source ranges', () => {
     const calls = mocks.invoke.mock.calls.filter(([command]) => command === 'import_question_bank_stream');
     expect(calls[1][1].request.source_ranges).toBeUndefined();
     expect(JSON.parse(calls[1][1].request.content)).toHaveLength(3);
+  });
+
+  it('hides Retry entire source when provider rejects due to request_size (413)', async () => {
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'import_question_bank_stream') {
+        throw {
+          message: '供应商单次请求体大小受限',
+          details: {
+            code: 'SOURCE_RANGE_PLAN_REQUIRED',
+            reason: 'PROVIDER_REQUEST_SIZE_LIMIT',
+            plan: { ...plan, reason: 'request_size' },
+            sources,
+            session_id: 'created_exam',
+          },
+        };
+      }
+      return null;
+    });
+    render(<ExamSheetUploader />);
+    selectFiles();
+    fireEvent.click(screen.getByTestId('exam-uploader-start'));
+    await screen.findByTestId('question-source-range-picker');
+    expect(screen.queryByTestId('exam-uploader-retry-whole')).not.toBeInTheDocument();
+    expect(screen.getByTestId('source-range-select-all')).toBeInTheDocument();
   });
 });

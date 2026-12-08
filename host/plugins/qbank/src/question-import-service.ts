@@ -27,11 +27,15 @@ import { SerdeDecodeError, json, opt, req, string, struct, u32, vec, type Decode
 import * as authoring from './authoring-service.ts';
 import { validateDocument } from './document.ts';
 import * as qbankExport from './export-service.ts';
+import {
+  mergeBatchDocuments, sliceOcrResultForBundle, splitSourceRangesForExecution,
+  type BatchDocumentOutput,
+} from './merge-drafts.ts';
 import type { QbankLogger } from './ports.ts';
 import { QbankServiceError } from './question-service.ts';
 import { legacyPages } from './source-bundle-identity.ts';
 import { nodeToValue, valueFromStr } from './raw-json-number.ts';
-import type { SourceBundle, SourcePage } from './source-bundle.ts';
+import { coverageKey, type SourceBundle, type SourcePage } from './source-bundle.ts';
 
 export { valueFromStr };
 
@@ -93,13 +97,20 @@ export interface OcrBundleResult {
   jsonMode?: boolean;
 }
 
+export interface RunDocumentOptions {
+  /** 多批分片抽取时的单批校验可允许无题目（如纯封面/目录/纯参考答案页），合并后再强制非空。 */
+  allowEmptyQuestions?: boolean;
+}
+
 export interface DocumentAuthoring {
   loadSourceBundle(content: string, format: string, name: string, cancel: AbortSignal | null): Promise<SourceBundle>;
   scoped(bundle: SourceBundle, ranges: readonly SourceRange[]): SourceBundle;
   resolveAuthoringConfig(modelConfigId: string | null): Promise<ApiConfig>;
   runOcr?(bundle: SourceBundle, ocrConfigId: string | null, progress: ProgressSink, cancel: AbortSignal | null):
     Promise<OcrBundleResult | null>;
-  runDocument(bundle: SourceBundle, config: ApiConfig, cancel: AbortSignal | null, ocrResult?: OcrBundleResult | null):
+  measurePageBytes?(bundle: SourceBundle): ReadonlyMap<string, number> | null;
+  runDocument(bundle: SourceBundle, config: ApiConfig, cancel: AbortSignal | null,
+    ocrResult?: OcrBundleResult | null, options?: RunDocumentOptions):
     Promise<[QuestionDocument, JsonObject]>;
 }
 
@@ -149,11 +160,18 @@ export class ImportRun {
   }
 }
 
+function isAppErrorWire(error: unknown): error is AppErrorValue {
+  return error !== null && typeof error === 'object' && !Array.isArray(error)
+    && typeof (error as { error_type?: unknown }).error_type === 'string'
+    && typeof (error as { message?: unknown }).message === 'string';
+}
+
 /** 任意抛出值 → AppError 线缆值（`?` 原样传播）。 */
 export function toAppError(error: unknown): AppErrorValue {
   if (error instanceof QbankServiceError) return error.appError as AppErrorValue;
   if (error instanceof CommandError) return error.value as AppErrorValue;
-  return AppError.database(error instanceof Error ? error.message : String(error));
+  if (isAppErrorWire(error)) return error;
+  return AppError.database(errorText(error));
 }
 
 /** AppError 的 serde 输出（error_type / message / details，None → null）。 */
@@ -167,7 +185,11 @@ function rethrow(error: unknown): never {
 }
 
 function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  if (error instanceof Error) return error.message;
+  if (error !== null && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string') {
+    return (error as { message: string }).message;
+  }
+  return String(error);
 }
 
 /** L11 仓储失败 `map_err(|e| AppError::database(e.to_string()))`。 */
@@ -467,7 +489,52 @@ export async function prepareDocument(host: ImportServiceHost, request: ImportRe
       percent: ocrResult ? 50 : 25,
     });
     try {
-      [document, metadata] = await run.step(host.documents.runDocument(bundle, config, run.cancel, ocrResult));
+      const hasCompleteOcr = ocrResult !== null && (
+        bundle.pages.length === 0
+        || (ocrResult.pagesText
+          ? (() => {
+            const covered = new Set(ocrResult.pagesText.map(p => coverageKey(p.source_id, p.page)));
+            return bundle.pages.every(page => covered.has(coverageKey(page.source_id, page.page)));
+          })()
+          : typeof ocrResult.evidenceContent === 'string' && ocrResult.evidenceContent.trim() !== '')
+      );
+      const pageByteSizes = !hasCompleteOcr && request.source_ranges.length > 0
+        ? host.documents.measurePageBytes?.(bundle) ?? null
+        : null;
+      const executionBatches = request.source_ranges.length > 0
+        ? splitSourceRangesForExecution(originalBundle, request.source_ranges, {
+          maxPagesPerBatch: 20,
+          maxBytesPerBatch: hasCompleteOcr ? null : undefined,
+          pageByteSizes,
+        })
+        : [];
+
+      if (executionBatches.length > 1) {
+        const outputs: BatchDocumentOutput[] = [];
+        let totalParsed = 0;
+        for (let batchIndex = 0; batchIndex < executionBatches.length; batchIndex += 1) {
+          run.checkCancelled();
+          const batchRanges = executionBatches[batchIndex]!;
+          const batchBundle = host.documents.scoped(originalBundle, batchRanges);
+          const batchOcr = sliceOcrResultForBundle(ocrResult, batchBundle);
+          send(progress, { type: 'ChunkStart', chunk_index: batchIndex, total_chunks: executionBatches.length });
+          const [batchDoc, batchMeta] = await run.step(
+            host.documents.runDocument(batchBundle, config, run.cancel, batchOcr, { allowEmptyQuestions: true }),
+          );
+          totalParsed += batchDoc.questions.length;
+          send(progress, {
+            type: 'ChunkCompleted',
+            chunk_index: batchIndex,
+            total_chunks: executionBatches.length,
+            questions_in_chunk: batchDoc.questions.length,
+            total_parsed: totalParsed,
+          });
+          outputs.push({ document: batchDoc, metadata: batchMeta });
+        }
+        [document, metadata] = mergeBatchDocuments(outputs, bundle);
+      } else {
+        [document, metadata] = await run.step(host.documents.runDocument(bundle, config, run.cancel, ocrResult));
+      }
     } catch (error) {
       if (!run.cancelled) {
         // `let _ = update_import_state(...)`：记录失败原因，写入失败被忽略。

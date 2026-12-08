@@ -9,7 +9,7 @@ import { CommandError } from '../../../kernel/api.ts';
 import { AppError } from '../../../platform/errors/api.ts';
 import type { AppError as AppErrorValue, JsonValue } from '../../../platform/errors/api.ts';
 import {
-  isBaiduPaddleOcrVlConfig, recognizeBaiduPaddlePageWithFigures,
+  isBaiduPaddleOcrVlConfig, recognizeBaiduPaddleDocumentWithFigures, recognizeBaiduPaddlePageWithFigures,
   type ApiConfig, type LLMManager, type LlmOcrModels, type LlmQuestionAuthoring,
 } from '../../llm/api.ts';
 import { toBase64 } from '../../../platform/crypto/encoding.ts';
@@ -20,12 +20,16 @@ import { SerdeDecodeError } from '../repository/serde-decode.ts';
 import { resolveVisualFallback as resolveVisualFallbackOf, validateAuthoringConfig } from './authoring-route.ts';
 import { normalizeQuestionAnswers, validateDocument } from './document.ts';
 import { DOCUMENT_CONTRACT } from './generation-contracts.ts';
-import { attachFigures, loadPageImageBytes, type GenerationFiguresHost } from './generation-figures.ts';
+import {
+  attachFigures, loadPageImageBytes, tryMeasurePageImageBytes, type GenerationFiguresHost,
+} from './generation-figures.ts';
+import { splitPdfForOcr } from './pdf-ocr-split.ts';
 import type { QbankLogger } from './ports.ts';
 import { runQuestionJson, type QuestionJsonCompletion } from './question-authoring-llm.ts';
 import { QbankServiceError } from './question-service.ts';
 import {
   valueFromStr, toAppError, type DocumentAuthoring, type OcrBundleResult, type ProgressSink,
+  type RunDocumentOptions,
 } from './question-import-service.ts';
 import {
   expectedCoverageMetadata, originalCoverageMetadata, validateSourceIdentity,
@@ -33,10 +37,13 @@ import {
 import { loadSourceBundle, type SourceLoaderHost } from './generation-references.ts';
 import { scopedBundle, validateSourceRefs } from './source-bundle-scope.ts';
 import {
-  isScoped, scopeComplete, scopeMetadata, userContent, validateCoverage, validateVisualEvidence,
-  type SourceBundle,
+  asU64, coverageKey, imageMime, isScoped, promptSources, scopeComplete, scopeMetadata,
+  userContent, validateCoverage, validateVisualEvidence,
+  type SourceBundle, type SourcePage,
 } from './source-bundle.ts';
-import { detectProviderLimit, planAfterProviderLimit, rangePlanRequiredError } from './source-range-plan.ts';
+import {
+  detectRangePlanReason, pageSizeKey, planAfterProviderLimit, rangePlanRequiredError,
+} from './source-range-plan.ts';
 
 type JsonObject = { [key: string]: JsonValue };
 
@@ -107,15 +114,38 @@ function resolveVisualFallback(host: ImportRunnerHost): Promise<ApiConfig> {
 // ---------------------------------------------------------------------------
 // run_document
 
-/** `enrich_provider_limit_error`：供应商限额错误包装为显式范围计划（计划失败时保持原错误）。 */
-function enrichProviderLimitError(error: unknown, bundle: SourceBundle, config: ApiConfig): QbankServiceError {
+/** 采集来源每页 VFS blob 的真实字节大小（供范围计划与多批切分按字节预算分页）。 */
+export function measureBundlePageBytes(host: ImportRunnerHost, bundle: SourceBundle): Map<string, number> {
+  const sizes = new Map<string, number>();
+  for (const page of bundle.pages) {
+    const size = tryMeasurePageImageBytes(host.figures, page.blob_hash);
+    if (size !== null) sizes.set(pageSizeKey(page.source_id, page.page), size);
+  }
+  return sizes;
+}
+
+/** `enrich_provider_limit_error`：供应商限额或输出截断错误包装为显式范围计划（计划失败时保持原错误）。 */
+function enrichProviderLimitError(
+  host: ImportRunnerHost,
+  error: unknown,
+  bundle: SourceBundle,
+  config: ApiConfig,
+): QbankServiceError {
   const appError = toAppError(error);
-  const reason = detectProviderLimit(appError);
+  const reason = detectRangePlanReason(appError);
   if (reason === null) return new QbankServiceError(appError);
+  // 单页文档输出截断无法通过分页解决，保持原错误提示。
+  if (reason === 'output_limit' && bundle.pages.length <= 1) {
+    return new QbankServiceError(appError);
+  }
   let enriched;
   try {
-    const plan = planAfterProviderLimit(bundle, reason,
-      { context_window: config.contextWindow, max_output_tokens: config.maxOutputTokens });
+    const pageByteSizes = reason === 'output_limit' ? null : measureBundlePageBytes(host, bundle);
+    const plan = planAfterProviderLimit(bundle, reason, {
+      context_window: config.contextWindow,
+      max_output_tokens: config.maxOutputTokens,
+      page_byte_sizes: pageByteSizes,
+    });
     enriched = rangePlanRequiredError(appError, plan);
   } catch {
     return new QbankServiceError(appError);
@@ -131,7 +161,7 @@ async function questionJson(host: ImportRunnerHost, config: ApiConfig, system: s
   try {
     return await runQuestionJson(host.questionAuthoring, config, system, content, cancel);
   } catch (error) {
-    throw enrichProviderLimitError(error, bundle, config);
+    throw enrichProviderLimitError(host, error, bundle, config);
   }
 }
 
@@ -167,7 +197,7 @@ async function resolveOcrConfig(host: ImportRunnerHost, ocrConfigId: string | nu
       const candidates = await host.ocr.getOcrConfigsByPriority('Structured');
       if (candidates.length > 0 && candidates[0]![0].enabled) return candidates[0]![0];
     } catch {
-      // Fallback to null when no OCR engine is configured
+      return null;
     }
   }
   return null;
@@ -200,38 +230,183 @@ export async function runOcr(
   if (isBaiduPaddleOcrVlConfig(ocrConfig)) {
     const apiKey = await host.llm.decryptApiKey(ocrConfig.apiKey);
     const fetcher = host.fetch ?? globalThis.fetch;
-    const pagesText: Array<{
-      source_id: string;
-      page: number;
-      text: string;
-      figures?: Array<{ bbox: [number, number, number, number]; type: string; description?: string }>;
-    }> = [];
-    for (let i = 0; i < total; i++) {
-      ensureActive(cancel);
-      const page = bundle.pages[i]!;
-      const bytes = await loadPageImageBytes(host.figures, page.blob_hash);
-      const dataUrl = `data:image/png;base64,${toBase64(bytes)}`;
-      const startedAt = Date.now();
-      const rich = await recognizeBaiduPaddlePageWithFigures(
-        fetcher,
-        ocrConfig,
-        apiKey,
-        dataUrl,
-        { signal: cancel ?? undefined },
-      );
-      host.log?.info?.(`[OCR] 百度 PaddleOCR-VL 第 ${i + 1}/${total} 页完成: chars=${rich.text.length}, figures=${rich.figures.length}, duration=${Date.now() - startedAt}ms`);
-      pagesText.push({
-        source_id: page.source_id,
-        page: page.page,
-        text: rich.text,
-        ...(rich.figures.length > 0 ? { figures: rich.figures } : {}),
-      });
-      progress?.({
-        type: 'OcrImageCompleted',
-        image_index: i,
-        total_images: total,
-      });
+    const sourceById = new Map<string, JsonObject>();
+    for (const source of bundle.sources) {
+      if (typeof source.source_id === 'string') sourceById.set(source.source_id, source);
     }
+
+    const pagesBySource = new Map<string, SourcePage[]>();
+    for (const page of bundle.pages) {
+      const list = pagesBySource.get(page.source_id) ?? [];
+      list.push(page);
+      pagesBySource.set(page.source_id, list);
+    }
+
+    type PageOcrEntry = NonNullable<OcrBundleResult['pagesText']>[number];
+    const resultsByKey = new Map<string, PageOcrEntry>();
+    let completedPages = 0;
+
+    for (const [sourceId, sourcePages] of pagesBySource) {
+      const source = sourceById.get(sourceId);
+      const sourceFormat = typeof source?.format === 'string' ? source.format.toLowerCase() : '';
+      const sourceBlobHash = typeof source?.blob_hash === 'string' && source.blob_hash.trim() !== ''
+        ? source.blob_hash : null;
+
+      if (sourceFormat === 'pdf') {
+        if (!sourceBlobHash) {
+          validation(`PDF 来源 ${sourceId} 缺少原始文件 blob_hash，无法提交百度 PaddleOCR-VL 解析`);
+        }
+        const pdfBytes = loadPageImageBytes(host.figures, sourceBlobHash);
+        const targetPages = sourcePages.map(page => page.page);
+        const totalSourcePages = asU64(source?.page_count);
+        const queue = [...await splitPdfForOcr(pdfBytes, targetPages, { totalSourcePages })];
+
+        host.log?.info?.(
+          `[OCR] 百度 PaddleOCR-VL PDF 解析开始: source=${sourceId}, pages=${targetPages.length}, initialChunks=${queue.length}, rawBytes=${pdfBytes.length}`,
+        );
+
+        let batchCounter = 0;
+        while (queue.length > 0) {
+          ensureActive(cancel);
+          const chunk = queue.shift()!;
+          batchCounter += 1;
+          const totalPlannedBatches = batchCounter + queue.length;
+          const firstPage = chunk.originalPages[0]!;
+          const lastPage = chunk.originalPages[chunk.originalPages.length - 1]!;
+          // 统一使用纯 ASCII 文件名，避免中文/括号等字符触发百度网关异常。
+          const chunkFileName = totalPlannedBatches === 1 && firstPage === 1 && lastPage === totalSourcePages
+            ? 'document.pdf'
+            : `document_p${firstPage}-${lastPage}.pdf`;
+          const maxWaitMs = Math.min(15 * 60_000, Math.max(180_000, chunk.originalPages.length * 6_000));
+
+          progress?.({
+            type: 'Preprocessing',
+            stage: 'ocr',
+            message: totalPlannedBatches === 1
+              ? `正在使用 ${ocrConfig.name} 解析 PDF（共 ${chunk.originalPages.length} 页）...`
+              : `正在使用 ${ocrConfig.name} 分批解析 PDF（第 ${batchCounter}/${totalPlannedBatches} 批，第 ${firstPage}–${lastPage} 页）...`,
+            percent: Math.min(38, 12 + Math.round((completedPages / Math.max(1, total)) * 26)),
+          });
+
+          const startedAt = Date.now();
+          const dataUrl = `data:application/pdf;base64,${toBase64(chunk.bytes)}`;
+          let docPages;
+          try {
+            docPages = await recognizeBaiduPaddleDocumentWithFigures(
+              fetcher,
+              ocrConfig,
+              apiKey,
+              dataUrl,
+              {
+                signal: cancel ?? undefined,
+                fileName: chunkFileName,
+                maxWaitMs,
+              },
+            );
+          } catch (error) {
+            const appError = toAppError(error);
+            const details = appError.details;
+            const status = details !== null && typeof details === 'object' && !Array.isArray(details)
+              ? (details as Record<string, unknown>).status
+              : null;
+            const canBisect = chunk.originalPages.length > 1
+              && (status === 413 || status === 500 || status === 502 || status === 503 || status === 504);
+            if (canBisect) {
+              const mid = Math.floor(chunk.originalPages.length / 2);
+              const leftPages = chunk.originalPages.slice(0, mid);
+              const rightPages = chunk.originalPages.slice(mid);
+              host.log?.warn?.(
+                `[OCR] 百度 PaddleOCR-VL PDF 第 ${firstPage}–${lastPage} 页 (${(chunk.bytes.length / (1024 * 1024)).toFixed(2)} MiB) 返回 HTTP ${String(status)}，自动二分切分为 ${leftPages.length}+${rightPages.length} 页重试`,
+              );
+              const [leftChunks, rightChunks] = await Promise.all([
+                splitPdfForOcr(pdfBytes, leftPages, { maxPagesPerChunk: leftPages.length }),
+                splitPdfForOcr(pdfBytes, rightPages, { maxPagesPerChunk: rightPages.length }),
+              ]);
+              queue.unshift(...leftChunks, ...rightChunks);
+              batchCounter -= 1;
+              continue;
+            }
+            host.log?.error?.(`[OCR] 百度 PaddleOCR-VL PDF 第 ${firstPage}–${lastPage} 页失败: ${appError.message}`);
+            throw new QbankServiceError(appError);
+          }
+
+          const returnedByChunkPage = new Map<number, typeof docPages[number]>();
+          for (const item of docPages) {
+            returnedByChunkPage.set(item.pageNumber, item);
+          }
+
+          let chunkChars = 0;
+          let chunkFigures = 0;
+          for (let pos = 0; pos < chunk.originalPages.length; pos += 1) {
+            const origPage = chunk.originalPages[pos]!;
+            const parsed = returnedByChunkPage.get(pos + 1);
+            const text = parsed?.text ?? '';
+            const figures = parsed?.figures ?? [];
+            chunkChars += text.length;
+            chunkFigures += figures.length;
+            resultsByKey.set(coverageKey(sourceId, origPage), {
+              source_id: sourceId,
+              page: origPage,
+              text,
+              ...(figures.length > 0 ? { figures } : {}),
+            });
+          }
+
+          completedPages += chunk.originalPages.length;
+          host.log?.info?.(
+            `[OCR] 百度 PaddleOCR-VL PDF 第 ${batchCounter}/${batchCounter + queue.length} 批完成 (${firstPage}–${lastPage} 页): chars=${chunkChars}, figures=${chunkFigures}, duration=${Date.now() - startedAt}ms`,
+          );
+          progress?.({
+            type: 'OcrImageCompleted',
+            image_index: Math.max(0, completedPages - 1),
+            total_images: total,
+          });
+        }
+      } else {
+        // 图片来源（单图/批量图片/DOCX 内嵌图）保持逐张直接调用百度接口。
+        for (const page of sourcePages) {
+          ensureActive(cancel);
+          const bytes = loadPageImageBytes(host.figures, page.blob_hash);
+          const mime = imageMime(bytes);
+          const dataUrl = `data:${mime};base64,${toBase64(bytes)}`;
+          const startedAt = Date.now();
+          let rich;
+          try {
+            rich = await recognizeBaiduPaddlePageWithFigures(
+              fetcher,
+              ocrConfig,
+              apiKey,
+              dataUrl,
+              { signal: cancel ?? undefined },
+            );
+          } catch (error) {
+            const appError = toAppError(error);
+            host.log?.error?.(`[OCR] 百度 PaddleOCR-VL 图片 ${completedPages + 1}/${total} 失败: ${appError.message}`);
+            throw new QbankServiceError(appError);
+          }
+          completedPages += 1;
+          host.log?.info?.(
+            `[OCR] 百度 PaddleOCR-VL 图片 ${completedPages}/${total} 完成: chars=${rich.text.length}, figures=${rich.figures.length}, duration=${Date.now() - startedAt}ms`,
+          );
+          resultsByKey.set(coverageKey(page.source_id, page.page), {
+            source_id: page.source_id,
+            page: page.page,
+            text: rich.text,
+            ...(rich.figures.length > 0 ? { figures: rich.figures } : {}),
+          });
+          progress?.({
+            type: 'OcrImageCompleted',
+            image_index: completedPages - 1,
+            total_images: total,
+          });
+        }
+      }
+    }
+
+    const pagesText: PageOcrEntry[] = bundle.pages.map(page =>
+      resultsByKey.get(coverageKey(page.source_id, page.page))
+      ?? { source_id: page.source_id, page: page.page, text: '' },
+    );
     const totalChars = pagesText.reduce((sum, item) => sum + item.text.length, 0);
     progress?.({ type: 'OcrPhaseCompleted', total_images: total, total_chars: totalChars });
     return { id: ocrConfig.id, name: ocrConfig.name, model: ocrConfig.model, pagesText };
@@ -250,18 +425,37 @@ export async function runOcr(
   };
 }
 
-/** `run_document`：一次主请求抽取完整来源；无视觉能力时先经视觉兜底完整转录。 */
-export async function runDocument(host: ImportRunnerHost, bundle: SourceBundle, config: ApiConfig,
-  cancel: AbortSignal | null, ocrResult: OcrBundleResult | null = null): Promise<[QuestionDocument, JsonObject]> {
+/** 判断前置 OCR 结果是否已完整覆盖当前 `bundle` 中的全部来源页。 */
+export function ocrCompletelyCoversBundle(ocrResult: OcrBundleResult | null, bundle: SourceBundle): boolean {
+  if (!ocrResult) return false;
+  if (bundle.pages.length === 0) return true;
+  if (ocrResult.pagesText) {
+    const covered = new Set(ocrResult.pagesText.map(item => coverageKey(item.source_id, item.page)));
+    return bundle.pages.every(page => covered.has(coverageKey(page.source_id, page.page)));
+  }
+  return typeof ocrResult.evidenceContent === 'string' && ocrResult.evidenceContent.trim() !== '';
+}
+
+/** `run_document`：一次主请求抽取完整来源；前置 OCR 已完整覆盖时只发纯文本与 bbox，不再重传整页原图。 */
+export async function runDocument(
+  host: ImportRunnerHost,
+  bundle: SourceBundle,
+  config: ApiConfig,
+  cancel: AbortSignal | null,
+  ocrResult: OcrBundleResult | null = null,
+  options: RunDocumentOptions = {},
+): Promise<[QuestionDocument, JsonObject]> {
   ensureActive(cancel);
   validateSourceIdentity(bundle);
   const prompt = `${EXTRACTION_PROMPT}\n\n${DOCUMENT_CONTRACT}\n\n${LATEX_OUTPUT_BRIEF}`;
   const instructions = isScoped(bundle)
     ? '请只抽取本次已明确提供的原始来源范围中的已有题目；未提供的原始页不得声明为 processed，也不得声称整份文档已完成。'
     : '请抽取本次全部来源中的已有题目。';
+  const scopeNote = isScoped(bundle)
+    ? `\n\n本次只提供用户明确选择的原始来源范围；未提供页不得声明为 processed，也不得声称整份文档已完成。\n范围信息:\n${JSON.stringify(scopeMetadata(bundle))}`
+    : '';
   const loadPage = (hash: string) => loadPageImageBytes(host.figures, hash);
-  const original = userContent(bundle, loadPage, instructions);
-  let input: JsonValue = original;
+  let input: JsonValue;
   let fallback: JsonValue = null;
   if (ocrResult) {
     const figureCount = ocrResult.pagesText?.reduce((sum, p) => sum + (p.figures?.length ?? 0), 0) ?? 0;
@@ -270,17 +464,39 @@ export async function runDocument(host: ImportRunnerHost, bundle: SourceBundle, 
       : `完整视觉证据（引擎: ${ocrResult.name}）:${ocrResult.evidenceContent ?? ''}`;
     const figureGuideline =
       '\n\n配图提取与角色判断要求：1) 若前置识别结果中的某页包含 figures 候选坐标（bbox: [left, top, right, bottom] 均已归一化到 0..1），这些即为已显式提供的精确图形坐标，请直接选用（不要自行估算，也不要在 issues 中写“未提供显式 bbox”）；2) 请严格根据每个 figure 的 context_before（紧邻前置文本）判断其属于题干还是解析：若出现在【解析】/【答案】/解答/证明过程中，必须在 figures 中标为 role: "explanation"，绝不可全部标为 "question"。';
-    if (config.isMultimodal) {
+
+    const completeOcr = ocrCompletelyCoversBundle(ocrResult, bundle);
+    if (completeOcr || !config.isMultimodal) {
+      // 前置 OCR 已完整覆盖（或纯文本主模型）：不再重传整页原图；仅对 OCR 文本为空的页补充原生 text_hint 避免重复翻倍。
+      const ocrTextByKey = new Map<string, string>();
+      for (const item of ocrResult.pagesText ?? []) {
+        ocrTextByKey.set(coverageKey(item.source_id, item.page), item.text);
+      }
+      const fallbackTextLayers = ocrResult.pagesText
+        ? bundle.pages
+          .filter(page => {
+            const ocrText = ocrTextByKey.get(coverageKey(page.source_id, page.page)) ?? '';
+            return ocrText.trim() === '' && (page.text_hint ?? '').trim() !== '';
+          })
+          .map(page => ({ source_id: page.source_id, page: page.page, text: page.text_hint }))
+        : bundle.pages.map(page => ({ source_id: page.source_id, page: page.page, text: page.text_hint }));
+      const fallbackSection = fallbackTextLayers.length > 0
+        ? `\n补充页面文字层:${JSON.stringify(fallbackTextLayers)}`
+        : '';
+      const nativeTextSection = bundle.text.trim() !== ''
+        ? `\n完整原生正文:\n${bundle.text}`
+        : '';
+      input = `${instructions}${scopeNote}\n\n来源清单:\n${JSON.stringify(promptSources(bundle))}`
+        + `${nativeTextSection}${fallbackSection}${figureGuideline}\n\n${ocrSummary}`;
+    } else {
+      const original = userContent(bundle, loadPage, instructions);
       input = Array.isArray(original)
         ? [...original, { type: 'text', text: `\n\n以下是前置文档识别引擎提取的文本与图形坐标，请结合原图完成结构化提取：${figureGuideline}\n${ocrSummary}` }]
         : `${String(original)}${figureGuideline}\n\n${ocrSummary}`;
-    } else {
-      const textLayers = bundle.pages.map(page => ({ source_id: page.source_id, page: page.page, text: page.text_hint }));
-      input = `完整来源清单:${JSON.stringify(bundle.sources)}\n完整原生正文:${bundle.text}\n`
-        + `完整页面文字层:${JSON.stringify(textLayers)}${figureGuideline}\n${ocrSummary}`;
     }
     fallback = { id: ocrResult.id, name: ocrResult.name, model: ocrResult.model, json_mode: ocrResult.jsonMode ?? false };
   } else if (bundle.pages.length > 0 && !config.isMultimodal) {
+    const original = userContent(bundle, loadPage, instructions);
     const vlm = await resolveVisualFallback(host);
     const evidence = await questionJson(host, vlm, VISUAL_EVIDENCE_PROMPT, original, cancel, bundle);
     const parsed = parseValue(evidence.content);
@@ -290,9 +506,11 @@ export async function runDocument(host: ImportRunnerHost, bundle: SourceBundle, 
       validation('视觉兜底报告不确定内容，未将残缺证据继续交给主模型；请使用多模态主模型或核对原文');
     }
     const textLayers = bundle.pages.map(page => ({ source_id: page.source_id, page: page.page, text: page.text_hint }));
-    input = `完整来源清单:${JSON.stringify(bundle.sources)}\n完整原生正文:${bundle.text}\n`
+    input = `${instructions}${scopeNote}\n\n完整来源清单:${JSON.stringify(promptSources(bundle))}\n完整原生正文:${bundle.text}\n`
       + `完整页面文字层:${JSON.stringify(textLayers)}\n完整视觉证据:${evidence.content}`;
     fallback = { id: vlm.id, name: vlm.name, model: vlm.model, json_mode: evidence.jsonMode };
+  } else {
+    input = userContent(bundle, loadPage, instructions);
   }
   const completion = await questionJson(host, config, prompt, input, cancel, bundle);
   const raw = parseValue(completion.content);
@@ -317,7 +535,7 @@ export async function runDocument(host: ImportRunnerHost, bundle: SourceBundle, 
     throw error;
   }
   try {
-    validateDocument(document);
+    validateDocument(document, { allowEmptyQuestions: options.allowEmptyQuestions });
   } catch (error) {
     if (error instanceof CommandError) throw new QbankServiceError(error.value);
     throw error;
@@ -353,6 +571,8 @@ export function documentAuthoring(host: ImportRunnerHost): DocumentAuthoring {
     scoped: (bundle, ranges) => scopedBundle(bundle, ranges),
     resolveAuthoringConfig: modelConfigId => resolveAuthoringConfig(host, modelConfigId),
     runOcr: (bundle, ocrConfigId, progress, cancel) => runOcr(host, bundle, ocrConfigId, progress, cancel),
-    runDocument: (bundle, config, cancel, ocrResult) => runDocument(host, bundle, config, cancel, ocrResult),
+    measurePageBytes: bundle => measureBundlePageBytes(host, bundle),
+    runDocument: (bundle, config, cancel, ocrResult, options) =>
+      runDocument(host, bundle, config, cancel, ocrResult, options),
   };
 }

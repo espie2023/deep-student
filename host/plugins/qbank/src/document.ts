@@ -97,12 +97,17 @@ function validateStructured(question: DraftQuestion): void {
   }
 }
 
+export interface ValidateDocumentOptions {
+  /** 多批分片抽取时的单批校验可允许该批无题目（例如纯封面/目录/纯参考答案页），合并后再强制非空。 */
+  allowEmptyQuestions?: boolean;
+}
+
 // qbank_document.rs:117-298
-export function validateDocument(doc: QuestionDocument): void {
+export function validateDocument(doc: QuestionDocument, options: ValidateDocumentOptions = {}): void {
   if (doc.schema_version !== 2 || (doc.mode !== 'extract' && doc.mode !== 'generate')) {
     throw invalid('版本或任务模式不支持');
   }
-  if (!doc.questions.length) throw invalid('没有可作答题目');
+  if (!options.allowEmptyQuestions && !doc.questions.length) throw invalid('没有可作答题目');
 
   const all = new Set<string>();
   for (const id of [...doc.materials.map(m => m.local_id), ...doc.groups.map(g => g.local_id), ...doc.questions.map(q => q.local_id)]) {

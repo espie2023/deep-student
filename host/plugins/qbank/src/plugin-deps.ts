@@ -59,12 +59,28 @@ export interface QbankPluginDeps {
   exportHost(): qbankExport.ExportHost;
 }
 
+function isAppErrorWire(error: unknown): error is { error_type: string; message: string; details?: unknown } {
+  return error !== null && typeof error === 'object' && !Array.isArray(error)
+    && typeof (error as { error_type?: unknown }).error_type === 'string'
+    && typeof (error as { message?: unknown }).message === 'string';
+}
+
+function toCommandError(error: unknown): CommandError {
+  if (error instanceof CommandError) return error;
+  if (error instanceof QbankServiceError) return new CommandError(error.appError);
+  if (isAppErrorWire(error)) return new CommandError(error);
+  if (error instanceof Error) return new CommandError(AppError.database(error.message));
+  if (error !== null && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string') {
+    return new CommandError(AppError.database((error as { message: string }).message));
+  }
+  return new CommandError(AppError.database(String(error)));
+}
+
 export function serviceCall<T>(operation: () => T): T {
   try {
     return operation();
   } catch (error) {
-    if (error instanceof QbankServiceError) throw new CommandError(error.appError);
-    throw new CommandError(AppError.database(error instanceof Error ? error.message : String(error)));
+    throw toCommandError(error);
   }
 }
 
@@ -72,8 +88,7 @@ export async function serviceCallAsync<T>(operation: () => Promise<T>): Promise<
   try {
     return await operation();
   } catch (error) {
-    if (error instanceof QbankServiceError) throw new CommandError(error.appError);
-    throw new CommandError(AppError.database(error instanceof Error ? error.message : String(error)));
+    throw toCommandError(error);
   }
 }
 

@@ -1,0 +1,247 @@
+/**
+ * 多范围分批抽取（source_ranges batching）与草稿无损合并。
+ *
+ * 用户勾选多个范围（或单个范围超出安全页数/字节预算）时，将所选范围拆分为若干安全批次
+ * 逐批调用 `runDocument`，最后重映射 `local_id` 及其引用、合并 `coverage` 与元数据，
+ * 并对合并结果执行完整 `validateDocument` 校验。
+ */
+import type { JsonValue } from '../../../platform/errors/api.ts';
+import type { DraftGroup, DraftMaterial, DraftQuestion, QuestionDocument, SourceRange } from '../api.ts';
+import { validateDocument } from './document.ts';
+import type { OcrBundleResult } from './question-import-service.ts';
+import { expectedCoverageMetadata, originalCoverageMetadata } from './source-bundle-identity.ts';
+import {
+  asU64, coverageKey, isScoped, scopeComplete, scopeMetadata, type SourceBundle,
+} from './source-bundle.ts';
+import {
+  DEFAULT_MAX_REQUEST_BYTES_PER_RANGE, estimatePageRequestBytes, pageSizeKey,
+} from './source-range-plan.ts';
+
+type JsonObject = { [key: string]: JsonValue };
+
+export interface BatchSplitOptions {
+  maxPagesPerBatch?: number;
+  /** 单批估算请求体字节上限；为 null 时不按字节切分（例如 OCR 完整覆盖的纯文本模式）。 */
+  maxBytesPerBatch?: number | null;
+  pageByteSizes?: ReadonlyMap<string, number> | null;
+}
+
+/** 将用户选中的 `source_ranges` 拆分为若干可直接交由 `scopedBundle` + `runDocument` 执行的安全批次。 */
+export function splitSourceRangesForExecution(
+  originalBundle: SourceBundle,
+  selectedRanges: readonly SourceRange[],
+  options: BatchSplitOptions = {},
+): SourceRange[][] {
+  if (selectedRanges.length === 0) return [];
+  const maxPages = Math.max(1, options.maxPagesPerBatch ?? 20);
+  const pageByteSizes = options.pageByteSizes ?? null;
+  const maxBytes = options.maxBytesPerBatch === undefined
+    ? (pageByteSizes && pageByteSizes.size > 0 ? DEFAULT_MAX_REQUEST_BYTES_PER_RANGE : null)
+    : options.maxBytesPerBatch;
+
+  const pageTextByKey = new Map<string, string>();
+  for (const page of originalBundle.pages) {
+    pageTextByKey.set(pageSizeKey(page.source_id, page.page), page.text_hint ?? '');
+  }
+
+  const batches: SourceRange[][] = [];
+  for (const range of selectedRanges) {
+    const start = range.start_page ?? null;
+    const end = range.end_page ?? null;
+    if (start === null || end === null) {
+      batches.push([range]);
+      continue;
+    }
+    let cursor = start;
+    while (cursor <= end) {
+      let batchEnd = cursor;
+      let batchBytes = 0;
+      while (batchEnd <= end && batchEnd - cursor < maxPages) {
+        const key = pageSizeKey(range.source_id, batchEnd);
+        const pageBytes = estimatePageRequestBytes(
+          pageByteSizes?.get(key) ?? 0,
+          pageTextByKey.get(key) ?? '',
+        );
+        if (batchEnd > cursor && maxBytes !== null && maxBytes > 0 && batchBytes + pageBytes > maxBytes) {
+          break;
+        }
+        batchBytes += pageBytes;
+        batchEnd += 1;
+      }
+      const chunkEnd = Math.max(cursor, batchEnd - 1);
+      batches.push([{ source_id: range.source_id, start_page: cursor, end_page: chunkEnd }]);
+      cursor = chunkEnd + 1;
+    }
+  }
+  return batches;
+}
+
+/** 按当前批次 `batchBundle.pages` 切片前置 OCR 结果，避免重复 OCR 与跨批冗余文本。 */
+export function sliceOcrResultForBundle(
+  ocrResult: OcrBundleResult | null,
+  batchBundle: SourceBundle,
+): OcrBundleResult | null {
+  if (!ocrResult) return null;
+  if (!ocrResult.pagesText) return ocrResult;
+  const wanted = new Set(batchBundle.pages.map(page => coverageKey(page.source_id, page.page)));
+  return {
+    ...ocrResult,
+    pagesText: ocrResult.pagesText.filter(entry => wanted.has(coverageKey(entry.source_id, entry.page))),
+  };
+}
+
+function coverageStatusRank(status: unknown): number {
+  switch (status) {
+    case 'processed': return 4;
+    case 'uncertain': return 3;
+    case 'unprocessed': return 2;
+    case 'not_selected': return 1;
+    default: return 0;
+  }
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function mergeUsage(metadatas: readonly JsonObject[]): JsonValue {
+  const totals: Record<string, number> = {};
+  let hasAny = false;
+  for (const meta of metadatas) {
+    const usage = meta.usage;
+    if (!isObject(usage)) continue;
+    for (const [key, value] of Object.entries(usage)) {
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        totals[key] = (totals[key] ?? 0) + value;
+        hasAny = true;
+      }
+    }
+  }
+  return hasAny ? (totals as JsonObject) : null;
+}
+
+export interface BatchDocumentOutput {
+  document: QuestionDocument;
+  metadata: JsonObject;
+}
+
+/** 合并多批次抽取草稿，重映射 `local_id` 引用并执行完整文档校验。 */
+export function mergeBatchDocuments(
+  batches: readonly BatchDocumentOutput[],
+  fullScopedBundle: SourceBundle,
+): [QuestionDocument, JsonObject] {
+  if (batches.length === 0) {
+    throw new Error('mergeBatchDocuments requires at least one batch');
+  }
+  if (batches.length === 1) {
+    const [only] = batches;
+    validateDocument(only!.document);
+    return [only!.document, only!.metadata];
+  }
+
+  const materials: DraftMaterial[] = [];
+  const groups: DraftGroup[] = [];
+  const questions: DraftQuestion[] = [];
+  const unmatchedAnswers: unknown[] = [];
+  const issues: unknown[] = [];
+  const coverageByKey = new Map<string, { source_id: string; page: number | null; entry: Record<string, unknown> }>();
+
+  for (let index = 0; index < batches.length; index += 1) {
+    const doc = batches[index]!.document;
+    const prefix = `b${index + 1}_`;
+    const mapId = (id: string): string => `${prefix}${id}`;
+
+    for (const material of doc.materials) {
+      materials.push({
+        ...material,
+        local_id: mapId(material.local_id),
+      });
+    }
+    for (const group of doc.groups) {
+      groups.push({
+        ...group,
+        local_id: mapId(group.local_id),
+        material_ids: group.material_ids.map(mapId),
+        question_ids: group.question_ids.map(mapId),
+      });
+    }
+    for (const question of doc.questions) {
+      questions.push({
+        ...question,
+        local_id: mapId(question.local_id),
+        group_id: question.group_id != null ? mapId(question.group_id) : null,
+        parent_local_id: question.parent_local_id != null ? mapId(question.parent_local_id) : null,
+      });
+    }
+    unmatchedAnswers.push(...doc.unmatched_answers);
+    issues.push(...doc.issues);
+
+    for (const rawEntry of doc.coverage) {
+      if (!isObject(rawEntry)) continue;
+      const sourceId = typeof rawEntry.source_id === 'string' ? rawEntry.source_id : '';
+      const page = asU64(rawEntry.page as JsonValue | undefined);
+      const key = coverageKey(sourceId, page);
+      const existing = coverageByKey.get(key);
+      if (!existing || coverageStatusRank(rawEntry.status) > coverageStatusRank(existing.entry.status)) {
+        coverageByKey.set(key, {
+          source_id: sourceId,
+          page,
+          entry: { ...rawEntry },
+        });
+      }
+    }
+  }
+
+  const coverage = [...coverageByKey.values()]
+    .sort((left, right) => {
+      if (left.source_id !== right.source_id) return left.source_id < right.source_id ? -1 : 1;
+      if (left.page === right.page) return 0;
+      if (left.page === null) return -1;
+      if (right.page === null) return 1;
+      return left.page - right.page;
+    })
+    .map(item => item.entry);
+
+  const firstDoc = batches[0]!.document;
+  const mergedDocument: QuestionDocument = {
+    schema_version: firstDoc.schema_version,
+    mode: firstDoc.mode,
+    materials,
+    groups,
+    questions,
+    unmatched_answers: unmatchedAnswers,
+    coverage,
+    issues,
+  };
+
+  validateDocument(mergedDocument);
+
+  const metadatas = batches.map(batch => batch.metadata);
+  const firstMeta = metadatas[0]!;
+  const lastMeta = metadatas[metadatas.length - 1]!;
+  const mergedMetadata: JsonObject = {
+    sources: fullScopedBundle.sources,
+    pages: fullScopedBundle.pages.map(page => ({
+      source_id: page.source_id,
+      page: page.page,
+      blob_hash: page.blob_hash,
+      width: page.width,
+      height: page.height,
+      text_hint: page.text_hint,
+    })),
+    source_route: isScoped(fullScopedBundle) ? 'scoped_original_range' : 'whole_original_source',
+    source_scope: scopeMetadata(fullScopedBundle),
+    complete_document: scopeComplete(fullScopedBundle),
+    expected_coverage: expectedCoverageMetadata(fullScopedBundle),
+    original_coverage: originalCoverageMetadata(fullScopedBundle),
+    main_requests: batches.length,
+    batch_count: batches.length,
+    model: firstMeta.model ?? null,
+    visual_fallback: firstMeta.visual_fallback ?? null,
+    json_mode: metadatas.every(meta => meta.json_mode === true),
+    finish_reason: lastMeta.finish_reason ?? null,
+    usage: mergeUsage(metadatas),
+  };
+
+  return [mergedDocument, mergedMetadata];
+}

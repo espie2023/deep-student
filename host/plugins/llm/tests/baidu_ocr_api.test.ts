@@ -2,13 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearBaiduTokenCacheForTests,
   convertBaiduParseResultToPaddleJson,
+  extractBaiduDocumentPagesFromParseResult,
   extractBaiduFiguresFromParseResult,
   fetchBaiduAccessToken,
   isBaiduPaddleOcrVlConfig,
+  recognizeBaiduPaddleDocumentWithFigures,
   recognizeBaiduPaddlePage,
   recognizeBaiduPaddlePageWithFigures,
 } from '../src/baidu_ocr_api.ts';
-import { parsePaddleJsonResponse } from '../../llm-providers/src/ocr/paddle.ts';
+import { parsePaddleJsonResponse } from '../../llm-providers/api.ts';
 import { effectiveApiProtocolForConfig } from '../src/protocol.ts';
 
 describe('Baidu PaddleOCR-VL API client', () => {
@@ -150,5 +152,81 @@ describe('Baidu PaddleOCR-VL API client', () => {
       { bbox: [0.5, 0.5, 0.7, 0.75], type: 'chart', context_before: '【解析】如图建立空间直角坐标系' },
     ]);
     expect(typeof recognizeBaiduPaddlePageWithFigures).toBe('function');
+  });
+
+  it('recognizes multi-page PDF documents with 0-based page_num mapped to 1-based per-page text and figures', async () => {
+    let submittedFileName = '';
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/oauth/2.0/token')) {
+        return new Response(JSON.stringify({ access_token: 'tok-pdf', expires_in: 3600 }), { status: 200 });
+      }
+      if (url.includes('/paddle-vl-parser/task/query')) {
+        return new Response(JSON.stringify({
+          error_code: 0,
+          result: {
+            task_id: 'task-pdf-1',
+            status: 'success',
+            parse_result_url: 'https://bos.example.com/multi.json',
+          },
+        }), { status: 200 });
+      }
+      if (url.includes('/paddle-vl-parser/task')) {
+        const params = new URLSearchParams(String(init?.body ?? ''));
+        submittedFileName = params.get('file_name') ?? '';
+        return new Response(JSON.stringify({ error_code: 0, result: { task_id: 'task-pdf-1' } }), { status: 200 });
+      }
+      if (url === 'https://bos.example.com/multi.json') {
+        return new Response(JSON.stringify({
+          pages: [
+            {
+              page_num: 0,
+              text: '第1页 题目1',
+              meta: { page_width: 600, page_height: 800 },
+              layouts: [
+                { layout_id: 'p0-t', type: 'text', text: '第1页 题目1' },
+                { layout_id: 'p0-i', type: 'image', position: [60, 80, 120, 160] },
+              ],
+            },
+            {
+              page_num: 1,
+              text: '第2页 题目2',
+              meta: { page_width: 600, page_height: 800 },
+              layouts: [
+                { layout_id: 'p1-t', type: 'text', text: '【解析】见图' },
+                { layout_id: 'p1-i', type: 'image', position: [300, 400, 150, 200] },
+              ],
+            },
+          ],
+        }), { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const pages = await recognizeBaiduPaddleDocumentWithFigures(
+      fetcher as typeof fetch,
+      {
+        baseUrl: 'https://aip.baidubce.com/rest/2.0/brain/online/v2/paddle-vl-parser/task',
+        headers: { 'X-Baidu-Secret-Key': 'secret-pdf' },
+      },
+      'client-pdf',
+      'data:application/pdf;base64,JVBERi0xLjQ=',
+      { pollIntervalMs: 1, maxWaitMs: 5000, fileName: 'workbook.pdf' },
+    );
+
+    expect(submittedFileName).toBe('workbook.pdf');
+    expect(pages).toEqual([
+      {
+        pageNumber: 1,
+        text: '第1页 题目1',
+        figures: [{ bbox: [0.1, 0.1, 0.3, 0.3], type: 'image', context_before: '第1页 题目1' }],
+      },
+      {
+        pageNumber: 2,
+        text: '第2页 题目2',
+        figures: [{ bbox: [0.5, 0.5, 0.75, 0.75], type: 'image', context_before: '【解析】见图' }],
+      },
+    ]);
+    expect(extractBaiduDocumentPagesFromParseResult({ pages: [] })).toEqual([]);
   });
 });

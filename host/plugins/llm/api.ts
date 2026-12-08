@@ -34,8 +34,10 @@ export {
   isBaiduPaddleOcrVlConfig,
   recognizeBaiduPaddlePage,
   recognizeBaiduPaddlePageWithFigures,
+  recognizeBaiduPaddleDocumentWithFigures,
   type BaiduExtractedFigure,
   type BaiduPageRichResult,
+  type BaiduDocumentPageRichResult,
 } from './src/baidu_ocr_api.ts';
 export {
   computeReasoningStateScope, canReplayReasoningState, sanitizeHistoryReasoningForTarget,
