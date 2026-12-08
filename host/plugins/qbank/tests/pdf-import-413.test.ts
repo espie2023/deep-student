@@ -7,6 +7,7 @@ import { AppError, CommandError } from '../../../platform/errors/api.ts';
 import type { ApiConfig } from '../../llm/api.ts';
 import type { QuestionDocument, QuestionImportProgress } from '../api.ts';
 import {
+  computeAutoBatchBudget,
   mergeBatchDocuments,
   sliceOcrResultForBundle,
   splitSourceRangesForExecution,
@@ -442,6 +443,24 @@ describe('P0-2: Multi-range batching & lossless draft merge', () => {
       format: 'pdf',
     };
   }
+
+  it('computes dynamic batch budgets from model maxOutputTokens and contextWindow', () => {
+    // 8K output / 128K context -> clamped to 6000 chars / 4 pages
+    expect(computeAutoBatchBudget({ maxOutputTokens: 8192, contextWindow: 128_000 }))
+      .toEqual({ maxPagesPerBatch: 4, maxCharsPerBatch: 6_000 });
+    // 32K output / 1M context -> ~19660 chars / 10 pages
+    expect(computeAutoBatchBudget({ maxOutputTokens: 32_768, contextWindow: 1_000_000 }))
+      .toEqual({ maxPagesPerBatch: 10, maxCharsPerBatch: 19_660 });
+    // 64K output / 1M context -> ~39321 chars / 20 pages
+    expect(computeAutoBatchBudget({ maxOutputTokens: 65_536, contextWindow: 1_000_000 }))
+      .toEqual({ maxPagesPerBatch: 20, maxCharsPerBatch: 39_321 });
+    // 128K output / 1M context -> capped at 50000 chars / 25 pages
+    expect(computeAutoBatchBudget({ maxOutputTokens: 131_072, contextWindow: 1_000_000 }))
+      .toEqual({ maxPagesPerBatch: 25, maxCharsPerBatch: 50_000 });
+    // Small context window (32K context, 16K output) -> input-bound (9830 chars / 5 pages)
+    expect(computeAutoBatchBudget({ maxOutputTokens: 16_384, contextWindow: 32_768 }))
+      .toEqual({ maxPagesPerBatch: 5, maxCharsPerBatch: 9_830 });
+  });
 
   it('splits user-selected ranges by page and byte budgets and slices OCR per batch', () => {
     const bundle = makePagedBundle(45);

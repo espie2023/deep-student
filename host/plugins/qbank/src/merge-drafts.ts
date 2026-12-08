@@ -36,20 +36,27 @@ export interface AutoBatchBudget {
 }
 
 /**
- * 按解析模型的输出上限计算单批安全预算：
- * 既避免整本大 PDF 塞进一次请求导致模型为凑输出容量而“抽样漏题”，也避免单批输出超限截断。
+ * 根据当前选中模型的 `maxOutputTokens` / `maxTokensLimit` 与 `contextWindow` 动态计算单批预算，
+ * 输入侧与输出侧统一保留 60% 安全系数，避免大文档单批过载导致截断或静默抽样漏题。
  */
 export function computeAutoBatchBudget(config: {
   maxOutputTokens?: number | null;
   maxTokensLimit?: number | null;
+  contextWindow?: number | null;
 }): AutoBatchBudget {
   const configuredOut = typeof config.maxOutputTokens === 'number' && config.maxOutputTokens > 0
     ? config.maxOutputTokens : 32_768;
   const effectiveOut = typeof config.maxTokensLimit === 'number' && config.maxTokensLimit > 0
     ? Math.min(configuredOut, config.maxTokensLimit)
     : configuredOut;
-  const maxPagesPerBatch = effectiveOut <= 16_384 ? 8 : effectiveOut <= 32_768 ? 12 : 15;
-  const maxCharsPerBatch = Math.min(30_000, Math.max(12_000, Math.floor(effectiveOut * 0.75)));
+  const outChars = Math.floor(effectiveOut * 0.6);
+  const contextWindow = typeof config.contextWindow === 'number' && config.contextWindow > 0
+    ? config.contextWindow : null;
+  const inChars = contextWindow !== null
+    ? Math.floor(Math.max(4_000, contextWindow - effectiveOut) * 0.6)
+    : outChars;
+  const maxCharsPerBatch = Math.min(50_000, Math.max(6_000, Math.min(outChars, inChars)));
+  const maxPagesPerBatch = Math.min(25, Math.max(4, Math.round(maxCharsPerBatch / 2_000)));
   return { maxPagesPerBatch, maxCharsPerBatch };
 }
 
