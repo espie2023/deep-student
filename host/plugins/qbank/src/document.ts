@@ -39,6 +39,67 @@ export function normalizeQuestionAnswers(raw: JsonValue): void {
   }
 }
 
+/**
+ * 抽取容错归一化：当模型把跨页截断题或图片选项题标为选择题但未提供至少两个有效选项时，
+ * 不因单题格式瑕疵整批拒收，改为降级为 `other` 题型并写入 `issues` 提示人工复核。
+ */
+export function normalizeIncompleteChoiceQuestions(raw: JsonValue): void {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const root = raw as { [key: string]: JsonValue };
+  const questions = root.questions;
+  if (!Array.isArray(questions)) return;
+  const issues: JsonValue[] = Array.isArray(root.issues) ? [...root.issues] : [];
+  let changed = false;
+
+  for (const item of questions) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+    const question = item as { [key: string]: JsonValue };
+    const qType = typeof question.question_type === 'string' ? question.question_type : '';
+    if (!CHOICE_TYPES.has(qType)) continue;
+
+    const rawOptions = Array.isArray(question.options) ? question.options : [];
+    const seenKeys = new Set<string>();
+    const validOptions: Array<{ key: string; content: string }> = [];
+    for (const opt of rawOptions) {
+      if (opt === null || typeof opt !== 'object' || Array.isArray(opt)) continue;
+      const key = typeof opt.key === 'string' ? opt.key.trim() : '';
+      const content = typeof opt.content === 'string' ? opt.content.trim() : '';
+      if (!key || !content || seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      validOptions.push({ key, content });
+    }
+
+    if (validOptions.length >= 2) {
+      if (validOptions.length !== rawOptions.length) {
+        question.options = validOptions as unknown as JsonValue;
+      }
+      continue;
+    }
+
+    // 保留仅有的残缺选项正文，避免信息丢失。
+    if (validOptions.length === 1 && typeof question.content === 'string') {
+      const only = validOptions[0]!;
+      const line = `${only.key}. ${only.content}`;
+      if (!question.content.includes(only.content)) {
+        question.content = `${question.content.trimEnd()}\n${line}`;
+      }
+    }
+    question.question_type = 'other';
+    question.options = null;
+    const localId = typeof question.local_id === 'string' ? question.local_id : '';
+    issues.push({
+      type: 'choice_options_incomplete',
+      local_id: localId,
+      message: `题目 ${localId || '(未命名)'} 原标记为 ${qType} 但有效选项不足 2 个（可能跨页切分或选项为纯图），已降级为其他题型供复核`,
+    });
+    changed = true;
+  }
+
+  if (changed) {
+    root.issues = issues;
+  }
+}
+
 const QUESTION_TYPES = ['single_choice', 'multiple_choice', 'indefinite_choice', 'fill_blank', 'short_answer',
   'essay', 'calculation', 'proof', 'true_false', 'matching', 'ordering', 'numeric', 'other'];
 

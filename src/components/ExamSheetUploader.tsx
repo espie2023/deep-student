@@ -1190,8 +1190,8 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
   return (
     <div className={cn('flex min-w-0 max-w-full flex-col h-full overflow-x-hidden bg-background', className)}>
       <CustomScrollArea className="min-h-0 flex-1" viewportClassName="flex flex-col p-4">
-        {/* min-h-full 列：内容矮时撑满高度让 dropzone 弹性扩展；内容高时自然向下滚动 */}
-        <div className="w-full max-w-2xl mx-auto flex min-h-full flex-col gap-4">
+        {/* min-h-full + shrink-0：内容矮时撑满高度让 dropzone 弹性扩展；内容高时由外层滚动容器自然向下滚动 */}
+        <div className="w-full max-w-2xl mx-auto flex min-h-full shrink-0 flex-col gap-4">
           <h2 className="flex-shrink-0 pt-2 text-center text-lg font-semibold">
             {t('exam_sheet:uploader.header_title')}
           </h2>
@@ -1523,7 +1523,7 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
             if (importSummary.emptyQuestions > 0) notes.push(t('exam_sheet:uploader.empty_warning', { count: importSummary.emptyQuestions }));
             if (importIncomplete) notes.push(t('exam_sheet:uploader.incomplete_warning'));
             return (
-              <div className="flex flex-1 min-h-0 flex-col gap-3 ui-slide-fade-in [--ui-enter-x:24px]" data-testid="exam-uploader-summary">
+              <div className="flex flex-1 flex-col gap-3 ui-slide-fade-in [--ui-enter-x:24px]" data-testid="exam-uploader-summary">
                 <div className="flex-shrink-0 space-y-1 text-center">
                   <h3 className="flex items-center justify-center gap-1.5 text-base font-semibold">
                     {partialSource ? <WarningCircle size={18} weight="fill" className="text-warning" />
@@ -1561,9 +1561,9 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
                   </div>
                 )}
 
-                {/* 本次新增的题目：默认全部保留，取消勾选即不录入 */}
+                {/* 本次新增的题目：默认全部保留，取消勾选即不录入；跟随外层统一滚动，避免嵌套滚动条把列表压扁 */}
                 {total > 0 && (
-                  <div className="flex min-h-0 flex-col overflow-hidden rounded-md border border-border/50">
+                  <div className="flex flex-col rounded-md border border-border/50">
                     <div className="flex flex-shrink-0 items-center justify-between gap-2 border-b border-border/40 px-3 py-1.5">
                       <span className="text-xs text-muted-foreground">{t('exam_sheet:uploader.filter_hint')}</span>
                       <DsButton
@@ -1575,7 +1575,7 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
                         {allExcluded ? t('common:select_all') : t('common:deselect_all')}
                       </DsButton>
                     </div>
-                    <CustomScrollArea className="min-h-[120px] flex-1" viewportClassName="divide-y divide-border/30">
+                    <div className="divide-y divide-border/30">
                       {(pendingDetail?.draft_document?.materials || []).map(material => (
                         <section key={material.local_id} className="border-l-2 border-border px-3 py-2 text-sm">
                           <LatexText content={material.content} />
@@ -1753,30 +1753,32 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
                           </div>
                         );
                       })}
-                    </CustomScrollArea>
+                    </div>
                   </div>
                 )}
 
-                {needsReview && (
-                  <label className="flex cursor-pointer items-start gap-2 text-sm text-warning" data-testid="exam-uploader-review-acknowledgment">
-                    <input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-primary"
-                      checked={reviewAcknowledged} onChange={event => setReviewAcknowledged(event.target.checked)} />
-                    <span className="min-w-0 break-words">{t('exam_sheet:uploader.ranges.review_acknowledgment', {
-                      defaultValue: 'I have reviewed the source coverage, material and answer dependencies, and unresolved issues. Commit only the selected verified questions.',
-                    })}</span>
-                  </label>
-                )}
+                <div className="sticky bottom-0 z-10 -mx-4 mt-auto space-y-2.5 border-t border-border/50 bg-background/95 px-4 pt-3 pb-1 backdrop-blur-sm">
+                  {needsReview && (
+                    <label className="flex cursor-pointer items-start gap-2 text-sm text-warning" data-testid="exam-uploader-review-acknowledgment">
+                      <input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-primary"
+                        checked={reviewAcknowledged} onChange={event => setReviewAcknowledged(event.target.checked)} />
+                      <span className="min-w-0 break-words">{t('exam_sheet:uploader.ranges.review_acknowledgment', {
+                        defaultValue: 'I have reviewed the source coverage, material and answer dependencies, and unresolved issues. Commit only the selected verified questions.',
+                      })}</span>
+                    </label>
+                  )}
 
-                <div className="flex min-w-0 flex-shrink-0 flex-wrap gap-3 pt-1">
-                  <DsButton variant="ghost" onClick={handleReset} className="min-w-0 flex-1 whitespace-normal">
-                    {t('exam_sheet:uploader.import_another')}
-                  </DsButton>
-                  <DsButton onClick={() => void handleConfirmSummary()} className="min-w-0 flex-1 whitespace-normal" disabled={(total > 0 && keptCount === 0) || isConfirming || (needsReview && !reviewAcknowledged)}>
-                    {isConfirming && <CircleNotch size={16} className="mr-1 animate-spin" />}
-                    {excludedCardIds.size > 0
-                      ? t('exam_sheet:uploader.view_questions_filtered', { count: keptCount })
-                      : t(pendingDetail?.draft_job_id ? 'exam_sheet:uploader.confirm_import' : 'exam_sheet:uploader.view_questions')}
-                  </DsButton>
+                  <div className="flex min-w-0 flex-shrink-0 flex-wrap gap-3">
+                    <DsButton variant="ghost" onClick={handleReset} className="min-w-0 flex-1 whitespace-normal">
+                      {t('exam_sheet:uploader.import_another')}
+                    </DsButton>
+                    <DsButton onClick={() => void handleConfirmSummary()} className="min-w-0 flex-1 whitespace-normal" disabled={(total > 0 && keptCount === 0) || isConfirming || (needsReview && !reviewAcknowledged)}>
+                      {isConfirming && <CircleNotch size={16} className="mr-1 animate-spin" />}
+                      {excludedCardIds.size > 0
+                        ? t('exam_sheet:uploader.view_questions_filtered', { count: keptCount })
+                        : t(pendingDetail?.draft_job_id ? 'exam_sheet:uploader.confirm_import' : 'exam_sheet:uploader.view_questions')}
+                    </DsButton>
+                  </div>
                 </div>
               </div>
             );

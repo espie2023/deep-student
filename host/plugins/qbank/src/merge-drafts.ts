@@ -117,12 +117,19 @@ export function splitSourceRangesForExecution(
     pageTextByKey.set(pageSizeKey(page.source_id, page.page), page.text_hint ?? '');
   }
 
-  const batches: SourceRange[][] = [];
+  interface RangeChunk {
+    range: SourceRange;
+    pages: number;
+    bytes: number;
+    chars: number;
+  }
+
+  const chunks: RangeChunk[] = [];
   for (const range of selectedRanges) {
     const start = range.start_page ?? null;
     const end = range.end_page ?? null;
     if (start === null || end === null) {
-      batches.push([range]);
+      chunks.push({ range, pages: 0, bytes: 0, chars: 0 });
       continue;
     }
     let cursor = start;
@@ -146,10 +153,41 @@ export function splitSourceRangesForExecution(
         batchEnd += 1;
       }
       const chunkEnd = Math.max(cursor, batchEnd - 1);
-      batches.push([{ source_id: range.source_id, start_page: cursor, end_page: chunkEnd }]);
+      chunks.push({
+        range: { source_id: range.source_id, start_page: cursor, end_page: chunkEnd },
+        pages: chunkEnd - cursor + 1,
+        bytes: batchBytes,
+        chars: batchChars,
+      });
       cursor = chunkEnd + 1;
     }
   }
+
+  // 将多个小来源（例如批量上传的 5 张独立图片 `file1_s1`..`file5_s1`）在预算内合并到同一批，
+  // 避免把本可一次解析的多页试卷硬拆成每张图 1 批，导致跨页题目被腰斩。
+  const batches: SourceRange[][] = [];
+  let currentRanges: SourceRange[] = [];
+  let currentPages = 0;
+  let currentBytes = 0;
+  let currentChars = 0;
+  for (const chunk of chunks) {
+    const fitsPages = currentPages + chunk.pages <= maxPages;
+    const fitsBytes = maxBytes === null || maxBytes <= 0 || currentBytes + chunk.bytes <= maxBytes;
+    const fitsChars = maxChars === null || currentChars + chunk.chars <= maxChars;
+    if (currentRanges.length > 0 && fitsPages && fitsBytes && fitsChars) {
+      currentRanges.push(chunk.range);
+      currentPages += chunk.pages;
+      currentBytes += chunk.bytes;
+      currentChars += chunk.chars;
+    } else {
+      if (currentRanges.length > 0) batches.push(currentRanges);
+      currentRanges = [chunk.range];
+      currentPages = chunk.pages;
+      currentBytes = chunk.bytes;
+      currentChars = chunk.chars;
+    }
+  }
+  if (currentRanges.length > 0) batches.push(currentRanges);
   return batches;
 }
 

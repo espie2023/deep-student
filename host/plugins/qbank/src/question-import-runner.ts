@@ -18,7 +18,9 @@ import type { QuestionDocument } from '../api.ts';
 import { questionDocument } from '../repository/authoring-decode.ts';
 import { SerdeDecodeError } from '../repository/serde-decode.ts';
 import { resolveVisualFallback as resolveVisualFallbackOf, validateAuthoringConfig } from './authoring-route.ts';
-import { normalizeQuestionAnswers, validateDocument } from './document.ts';
+import {
+  normalizeIncompleteChoiceQuestions, normalizeQuestionAnswers, validateDocument,
+} from './document.ts';
 import { DOCUMENT_CONTRACT } from './generation-contracts.ts';
 import {
   attachFigures, loadPageImageBytes, tryMeasurePageImageBytes, type GenerationFiguresHost,
@@ -526,6 +528,7 @@ export async function runDocument(
   validateCoverage(raw, bundle);
   validateSourceRefs(raw, bundle);
   normalizeQuestionAnswers(raw);
+  normalizeIncompleteChoiceQuestions(raw);
   await attachFigures(host.figures, raw as JsonObject, bundle);
   let document: QuestionDocument;
   try {

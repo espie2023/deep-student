@@ -7,11 +7,13 @@ import { AppError, CommandError } from '../../../platform/errors/api.ts';
 import type { ApiConfig } from '../../llm/api.ts';
 import type { QuestionDocument, QuestionImportProgress } from '../api.ts';
 import {
+  buildFullSourceRanges,
   computeAutoBatchBudget,
   mergeBatchDocuments,
   sliceOcrResultForBundle,
   splitSourceRangesForExecution,
 } from '../src/merge-drafts.ts';
+import { normalizeIncompleteChoiceQuestions } from '../src/document.ts';
 import { splitPdfForOcr } from '../src/pdf-ocr-split.ts';
 import {
   ocrCompletelyCoversBundle,
@@ -460,6 +462,61 @@ describe('P0-2: Multi-range batching & lossless draft merge', () => {
     // Small context window (32K context, 16K output) -> input-bound (9830 chars / 5 pages)
     expect(computeAutoBatchBudget({ maxOutputTokens: 16_384, contextWindow: 32_768 }))
       .toEqual({ maxPagesPerBatch: 5, maxCharsPerBatch: 9_830 });
+  });
+
+  it('packs multiple single-page image sources into a single batch when within page and char budget', () => {
+    const multiImageBundle: SourceBundle = {
+      sources: Array.from({ length: 5 }, (_, i) => ({
+        source_id: `file${i + 1}_s1`, name: `第 ${i + 1} 页.png`, format: 'image', page_count: 1,
+        blob_hash: `h${i + 1}`, content_hash: HASH_64,
+      })),
+      pages: Array.from({ length: 5 }, (_, i) => ({
+        source_id: `file${i + 1}_s1`, page: 1, blob_hash: `h${i + 1}`, width: 1000, height: 1400, text_hint: null,
+      })),
+      text: '',
+      format: 'bundle',
+    };
+    const charCounts = new Map<string, number>();
+    for (let i = 1; i <= 5; i += 1) charCounts.set(pageSizeKey(`file${i}_s1`, 1), 3_300);
+
+    const ranges = buildFullSourceRanges(multiImageBundle);
+    const batches = splitSourceRangesForExecution(multiImageBundle, ranges, {
+      maxPagesPerBatch: 19,
+      maxCharsPerBatch: 38_400,
+      pageCharCounts: charCounts,
+      maxBytesPerBatch: null,
+    });
+    // All 5 images (total 5 pages, 16,500 chars) pack into 1 batch instead of 5 isolated 1-page batches!
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toHaveLength(5);
+  });
+
+  it('downgrades choice questions with fewer than 2 valid options to other with an issue instead of failing the draft', () => {
+    const raw = {
+      schema_version: 2,
+      mode: 'extract',
+      questions: [
+        {
+          local_id: 'q1',
+          content: '跨页截断选择题题干',
+          question_type: 'single_choice',
+          options: [{ key: 'A', content: '仅剩一个选项' }],
+        },
+        {
+          local_id: 'q2',
+          content: '正常选择题',
+          question_type: 'single_choice',
+          options: [{ key: 'A', content: '一' }, { key: 'B', content: '二' }],
+        },
+      ],
+      issues: [],
+    };
+    normalizeIncompleteChoiceQuestions(raw as never);
+    expect(raw.questions[0]!.question_type).toBe('other');
+    expect(raw.questions[0]!.options).toBeNull();
+    expect(raw.questions[0]!.content).toContain('A. 仅剩一个选项');
+    expect(raw.questions[1]!.question_type).toBe('single_choice');
+    expect(raw.issues).toHaveLength(1);
   });
 
   it('splits user-selected ranges by page and byte budgets and slices OCR per batch', () => {
