@@ -95,4 +95,37 @@ describe('qbank_document.rs', () => {
       [{ bad: 1 }],
     ]);
   });
+
+  it('distinguishes empty groups, duplicate members, missing members, and group_id mismatches', () => {
+    const emptyGroup = document();
+    emptyGroup.groups = [{ local_id: 'g_empty', label: '空题组', material_ids: [], question_ids: [] }];
+    expect(() => validateDocument(emptyGroup)).toThrow('groups[g_empty] 没有子题（question_ids 为空）');
+
+    const duplicateMember = document();
+    duplicateMember.questions[0]!.group_id = 'g1';
+    duplicateMember.groups = [{ local_id: 'g1', label: '题组', material_ids: [], question_ids: ['q1', 'q1'] }];
+    expect(() => validateDocument(duplicateMember)).toThrow('groups[g1].question_ids 重复包含成员 q1');
+
+    const missingMember = document();
+    missingMember.groups = [{ local_id: 'g_t1', label: '题组', material_ids: [], question_ids: ['q3_1'] }];
+    expect(() => validateDocument(missingMember)).toThrow('groups[g_t1].question_ids 引用了不存在的题目 q3_1');
+
+    const mismatchMember = document();
+    mismatchMember.questions[0]!.group_id = null;
+    mismatchMember.groups = [{ local_id: 'g_t1', label: '题组', material_ids: [], question_ids: ['q1'] }];
+    expect(() => validateDocument(mismatchMember)).toThrow('groups[g_t1].question_ids 的成员 q1 的 group_id 不一致（实际为 null）');
+  });
+
+  it('allows pending material figures only during pre-crop validation', () => {
+    const d = document();
+    d.materials = [{
+      local_id: 'm1',
+      content: '',
+      source_refs: [],
+      figures: [{ source_id: 's1', page: 1, bbox: [0.1, 0.1, 0.5, 0.5], label: '图1', role: 'material' }],
+      images: [],
+    }];
+    expect(() => validateDocument(d)).toThrow('共享材料为空');
+    expect(() => validateDocument(d, { allowPendingMaterialFigures: true })).not.toThrow();
+  });
 });

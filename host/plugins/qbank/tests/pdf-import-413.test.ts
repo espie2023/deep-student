@@ -16,6 +16,7 @@ import {
 import { normalizeIncompleteChoiceQuestions } from '../src/document.ts';
 import { splitPdfForOcr } from '../src/pdf-ocr-split.ts';
 import {
+  EXTRACTION_PROMPT,
   ocrCompletelyCoversBundle,
   runDocument,
   runOcr,
@@ -967,5 +968,97 @@ describe('P0-3, P1-2, P2-1: Range planning improvements', () => {
         message: '百度 PaddleOCR-VL 提交任务失败: [282003] missing parameters',
       },
     });
+  });
+
+  it('EXTRACTION_PROMPT excludes non-question study-guide sections while including worked examples with solutions', () => {
+    expect(EXTRACTION_PROMPT).toContain('例题/典例');
+    expect(EXTRACTION_PROMPT).toContain('知识储备');
+    expect(EXTRACTION_PROMPT).toContain('不得抽取为 questions，也不得建为 materials 或 groups');
+    expect(EXTRACTION_PROMPT).toContain('严禁输出无子题的空题组');
+  });
+
+  it('runDocument validates group invariants BEFORE cropping figures so failures leave no orphan VFS files', async () => {
+    const bundle: SourceBundle = {
+      sources: [{ source_id: 's1', name: 'guide.pdf', format: 'pdf', page_count: 1, blob_hash: 'h_pdf', content_hash: HASH_64 }],
+      pages: [{ source_id: 's1', page: 1, blob_hash: 'h1', width: 1000, height: 1400, text_hint: '第 1 页' }],
+      text: '',
+      format: 'pdf',
+    };
+    const ocrResult: OcrBundleResult = {
+      id: 'ocr-1', name: 'OCR', model: 'm',
+      pagesText: [{ source_id: 's1', page: 1, text: '知识储备与题目' }],
+    };
+    const storeBlob = vi.fn();
+    const createFile = vi.fn();
+    const warn = vi.fn();
+    const host: ImportRunnerHost = {
+      sources: {} as never,
+      figures: {
+        db: {} as never,
+        blobsDir: '',
+        repos: {
+          blobs: { getBlobPath: () => '/tmp/unused.png', storeBlob } as never,
+          files: { createFile } as never,
+        },
+        nativeImage: {
+          decodeRgba: vi.fn(),
+          cropRgba: vi.fn(),
+          encode: vi.fn(),
+        } as never,
+      },
+      llm: {} as never,
+      ocr: undefined,
+      log: { warn, error: vi.fn(), debug: vi.fn() },
+      questionAuthoring: {
+        buildDebugPersistConfig: () => null,
+        runQuestionJson: async () => ({
+          content: JSON.stringify({
+            schema_version: 2,
+            mode: 'extract',
+            materials: [{
+              local_id: 'm1',
+              content: '某共享材料',
+              source_refs: [{ source_id: 's1', page: 1, bbox: null }],
+              figures: [{ source_id: 's1', page: 1, bbox: [0.1, 0.1, 0.5, 0.5], label: '图1', role: 'material' }],
+            }],
+            groups: [{ local_id: 'g_t1', label: '题组1', material_ids: ['m1'], question_ids: ['q3_1'] }],
+            questions: [{
+              local_id: 'q3_1',
+              group_id: null,
+              original_label: '3(1)',
+              section_path: [],
+              content: '求解题干',
+              question_type: 'short_answer',
+              options: null,
+              answer: null,
+              answer_origin: 'missing',
+              explanation: null,
+              structured_data: null,
+              difficulty: 'medium',
+              tags: [],
+              source_refs: [{ source_id: 's1', page: 1, bbox: null }],
+              answer_source_refs: [],
+              figures: [{ source_id: 's1', page: 1, bbox: [0.1, 0.2, 0.6, 0.6], label: '图2', role: 'question' }],
+            }],
+            unmatched_answers: [],
+            coverage: [{ source_id: 's1', page: 1, status: 'processed' }],
+            issues: [],
+          }),
+          finishReason: 'stop',
+          usage: null,
+          jsonMode: true,
+        }),
+      },
+    };
+
+    await expect(runDocument(host, bundle, makeMultimodalConfig(), null, ocrResult)).rejects.toMatchObject({
+      appError: {
+        error_type: 'Validation',
+        message: '题目文档校验失败: groups[g_t1].question_ids 的成员 q3_1 的 group_id 不一致（实际为 null）',
+      },
+    });
+    expect(storeBlob).not.toHaveBeenCalled();
+    expect(createFile).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('抽取文档校验失败'));
   });
 });

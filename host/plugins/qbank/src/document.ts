@@ -159,8 +159,10 @@ function validateStructured(question: DraftQuestion): void {
 }
 
 export interface ValidateDocumentOptions {
-  /** 多批分片抽取时的单批校验可允许该批无题目（例如纯封面/目录/纯参考答案页），合并后再强制非空。 */
+  /** 多批分片抽取时的单批校验可允许该批无题目（例如纯封面/目录/纯知识讲解/纯参考答案页），合并后再强制非空。 */
   allowEmptyQuestions?: boolean;
+  /** 裁剪配图前的预校验：允许纯图共享材料在 `images` 尚未生成前以 `figures` 非空通过。 */
+  allowPendingMaterialFigures?: boolean;
 }
 
 // qbank_document.rs:117-298
@@ -182,7 +184,7 @@ export function validateDocument(doc: QuestionDocument, options: ValidateDocumen
   for (const group of doc.groups) {
     const members = new Set<string>();
     const refs = new Set<string>();
-    if (!group.question_ids.length) throw invalid('题组没有子题');
+    if (!group.question_ids.length) throw invalid(`groups[${group.local_id}] 没有子题（question_ids 为空）`);
     for (const id of group.material_ids) {
       if (!materials.has(id)) {
         throw invalid(`groups[${group.local_id}].material_ids 引用了不存在的材料 ${id}；请在 materials 中提供该 local_id 的完整正文，不要删除材料引用或只重发子题`);
@@ -191,15 +193,24 @@ export function validateDocument(doc: QuestionDocument, options: ValidateDocumen
       refs.add(id);
     }
     for (const id of group.question_ids) {
-      if (members.has(id) || questions.get(id)?.group_id !== group.local_id) {
-        throw invalid(`groups[${group.local_id}].question_ids 的成员 ${id} 缺失、重复或其 group_id 不一致`);
+      if (members.has(id)) {
+        throw invalid(`groups[${group.local_id}].question_ids 重复包含成员 ${id}`);
+      }
+      const member = questions.get(id);
+      if (!member) {
+        throw invalid(`groups[${group.local_id}].question_ids 引用了不存在的题目 ${id}`);
+      }
+      if (member.group_id !== group.local_id) {
+        throw invalid(`groups[${group.local_id}].question_ids 的成员 ${id} 的 group_id 不一致（实际为 ${member.group_id ?? 'null'}）`);
       }
       members.add(id);
     }
   }
 
   for (const material of doc.materials) {
-    if (!material.content.trim() && !material.images.length) throw invalid('共享材料为空');
+    const hasVisual = material.images.length > 0
+      || (options.allowPendingMaterialFigures === true && material.figures.length > 0);
+    if (!material.content.trim() && !hasVisual) throw invalid('共享材料为空');
     validateRefs(material.source_refs);
   }
 
