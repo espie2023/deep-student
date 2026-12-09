@@ -2609,4 +2609,103 @@ export class WorkspaceTeachingStore {
       revokedAt: (r.revoked_at as string | null) ?? null,
     };
   }
+
+  // ------------------------------------------------------------------ Handout Studio Presets (owner-isolated)
+
+  listHandoutPresets(principal: AuthPrincipal): Array<{
+    id: string;
+    title: string;
+    templateId: string;
+    options: Record<string, unknown>;
+    items: Array<Record<string, unknown>>;
+    createdAt: string;
+    updatedAt: string;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT id, title, template_id, options_json, items_json, created_at, updated_at
+         FROM handout_presets
+         WHERE school_id = ? AND owner_id = ?
+         ORDER BY updated_at DESC`,
+      )
+      .all(principal.schoolId, principal.userId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      title: String(r.title ?? ''),
+      templateId: String(r.template_id ?? 'handout_lecture'),
+      options: JSON.parse(String(r.options_json || '{}')) as Record<string, unknown>,
+      items: parseJsonArray<Record<string, unknown>>(r.items_json as string),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  saveHandoutPreset(
+    principal: AuthPrincipal,
+    input: {
+      id?: string;
+      title: string;
+      templateId: string;
+      options: Record<string, unknown>;
+      items: Array<Record<string, unknown>>;
+    },
+  ) {
+    const title = String(input.title ?? '').trim() || '未命名讲义';
+    const templateId = String(input.templateId ?? 'handout_lecture').trim() || 'handout_lecture';
+    const optionsJson = JSON.stringify(input.options ?? {});
+    const itemsJson = JSON.stringify(Array.isArray(input.items) ? input.items : []);
+    const now = nowIso();
+
+    if (input.id) {
+      const existing = this.db
+        .prepare(`SELECT id, owner_id, school_id, created_at FROM handout_presets WHERE id = ?`)
+        .get(input.id) as { id: string; owner_id: string; school_id: string; created_at: string } | undefined;
+      if (existing) {
+        if (existing.school_id !== principal.schoolId || existing.owner_id !== principal.userId) {
+          throw new TeachingError(403, '无权修改他人的讲义方案');
+        }
+        this.db
+          .prepare(
+            `UPDATE handout_presets SET title = ?, template_id = ?, options_json = ?, items_json = ?, updated_at = ?
+             WHERE id = ? AND school_id = ? AND owner_id = ?`,
+          )
+          .run(title, templateId, optionsJson, itemsJson, now, input.id, principal.schoolId, principal.userId);
+        return {
+          id: input.id,
+          title,
+          templateId,
+          options: input.options ?? {},
+          items: Array.isArray(input.items) ? input.items : [],
+          createdAt: existing.created_at,
+          updatedAt: now,
+        };
+      }
+    }
+
+    const id = input.id?.trim() || `handout_${crypto.randomUUID()}`;
+    this.db
+      .prepare(
+        `INSERT INTO handout_presets (id, school_id, owner_id, title, template_id, options_json, items_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, principal.schoolId, principal.userId, title, templateId, optionsJson, itemsJson, now, now);
+    return {
+      id,
+      title,
+      templateId,
+      options: input.options ?? {},
+      items: Array.isArray(input.items) ? input.items : [],
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  deleteHandoutPreset(principal: AuthPrincipal, id: string): void {
+    const info = this.db
+      .prepare(`DELETE FROM handout_presets WHERE id = ? AND school_id = ? AND owner_id = ?`)
+      .run(id, principal.schoolId, principal.userId);
+    if (info.changes === 0) {
+      throw new TeachingError(404, '讲义方案不存在或无权删除');
+    }
+  }
 }

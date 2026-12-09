@@ -61,6 +61,7 @@ const APP_TYPE_TO_QUICK_ACCESS: Record<AppType, QuickAccessType> = {
   translation: 'translations',
   mindmap: 'mindmaps',
   textbook: 'textbooks',
+  handout: 'exams',
 };
 
 const APP_TYPE_TO_WORKBENCH_TYPE_ID: Record<Exclude<AppType, 'textbook'>, string> = {
@@ -70,6 +71,7 @@ const APP_TYPE_TO_WORKBENCH_TYPE_ID: Record<Exclude<AppType, 'textbook'>, string
   translation: 'translation',
   // 思维导图与笔记共用统一知识工作区应用。
   mindmap: 'notes',
+  handout: 'handout-studio',
 };
 
 /** 可作为桌面快捷方式的资源类型（拖放认领时校验） */

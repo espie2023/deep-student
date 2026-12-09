@@ -23,6 +23,13 @@ const APP_ICON_SCOPE_RULES: Readonly<Record<string, readonly string[]>> = {
   ],
   'student-assignments': ['assignment:take:assigned', 'mistake:manage:own', 'mistake:author:own', 'mistake:share:teacher'],
   'campus-admin': ['admin:user:manage', 'admin:role:manage', 'admin:org:manage', 'admin:audit:read', 'ai:quota:manage'],
+  'handout-studio': [
+    'qbank:item:manage:own',
+    'qbank:item:read:shared',
+    'assignment:manage:own',
+    'mistake:manage:own',
+    'resource:manage:own',
+  ],
 
   // Shared learning & AI workbench tools
   chat: ['ai:variant:generate', 'ai:quota:manage', 'resource:manage:own'],
@@ -66,5 +73,6 @@ export function getRoleDockIconsForPrincipal(principal: AuthPrincipal | null): s
   if (isAppAllowedForPrincipal('campus-admin', principal)) icons.push('campus-admin');
   if (isAppAllowedForPrincipal('teacher-qbank', principal)) icons.push('teacher-qbank');
   if (isAppAllowedForPrincipal('student-assignments', principal)) icons.push('student-assignments');
+  if (isAppAllowedForPrincipal('handout-studio', principal)) icons.push('handout-studio');
   return icons;
 }

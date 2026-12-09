@@ -1,0 +1,143 @@
+/* 讲义管理（Handout Studio）样式：外层严格复用题目集极简语义变量，预览纸张内部保持印刷仿真风格 */
+
+.handout-paper-sheet {
+  background: #ffffff;
+  color: #111827;
+  box-shadow:
+    0 1px 3px rgba(15, 23, 42, 0.08),
+    0 8px 24px rgba(15, 23, 42, 0.07);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 4px;
+  font-family: "Noto Sans SC", "Songti SC", "SimSun", -apple-system, BlinkMacSystemFont, sans-serif;
+  line-height: 1.65;
+  box-sizing: border-box;
+  position: relative;
+}
+
+.handout-paper-sheet .katex {
+  font-size: 1.04em;
+  color: #111827;
+}
+
+.handout-paper-sheet .prose,
+.handout-paper-sheet .markdown-body {
+  color: #111827;
+}
+
+.handout-paper-sheet p {
+  margin: 0.2em 0;
+}
+
+.handout-paper-two-col {
+  column-count: 2;
+  column-gap: 10mm;
+  column-rule: 1px dashed #cbd5e1;
+}
+
+.handout-paper-two-col > .handout-full-span {
+  column-span: all;
+}
+
+.handout-choice-box {
+  display: inline-block;
+  min-width: 2.8em;
+  text-align: center;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.handout-blank-box {
+  display: inline-block;
+  min-width: 5em;
+  border-bottom: 1px solid #1f2937;
+  padding: 0 0.55em;
+  text-align: center;
+  line-height: 1.3;
+  vertical-align: baseline;
+}
+
+.handout-answer-box {
+  border: 1px solid #94a3b8;
+  border-radius: 3px;
+  padding: 8px 12px;
+  margin: 6px 0 10px;
+  background: #ffffff;
+}
+
+.handout-question-item {
+  break-inside: avoid;
+}
+
+/* 标准打印样式：解除工作台视口裁剪并重置缩放与内边距，确保多页自然分页且不溢出页边 */
+@media print {
+  @page {
+    margin: 14mm 15mm;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  .handout-print-root,
+  .handout-print-root * {
+    visibility: visible !important;
+  }
+
+  .handout-print-root {
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    gap: 0 !important;
+    overflow: visible !important;
+    transform: none !important;
+  }
+
+  .handout-print-page-wrap {
+    width: 100% !important;
+    min-height: 0 !important;
+    height: auto !important;
+  }
+
+  .handout-paper-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 0 !important;
+    height: auto !important;
+    transform: none !important;
+    overflow: visible !important;
+    page-break-after: always;
+  }
+
+  .handout-paper-sheet:last-child,
+  .handout-print-page-wrap:last-child .handout-paper-sheet {
+    page-break-after: auto;
+  }
+
+  .handout-figure-wrap img {
+    max-height: 145px !important;
+    width: auto !important;
+    object-fit: contain !important;
+  }
+
+  .handout-preview-pagenum {
+    display: none !important;
+  }
+}

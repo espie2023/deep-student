@@ -622,6 +622,10 @@ export function DesktopView({
             onCreateInDesktopRoot?.(appType as CreateResourceType, desktopRoot);
           }
         } else if (shortcut.target.action === 'list' && shortcut.target.appType) {
+          if (shortcut.target.appType === 'handout') {
+            window.dispatchEvent(new CustomEvent('ds-open-handout-studio', { detail: {} }));
+            break;
+          }
           const typeToQuickAccess: Record<AppType, QuickAccessType> = {
             note: 'notes',
             exam: 'exams',
@@ -629,6 +633,7 @@ export function DesktopView({
             translation: 'translations',
             mindmap: 'mindmaps',
             textbook: 'textbooks',
+            handout: 'exams',
           };
           onNavigateQuickAccess(typeToQuickAccess[shortcut.target.appType]);
         }

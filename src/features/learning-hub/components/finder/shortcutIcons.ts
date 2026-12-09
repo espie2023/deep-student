@@ -33,6 +33,7 @@ export const APP_TYPE_ICONS: Record<AppType, React.FC<ResourceIconProps>> = {
   translation: IllustratedTranslationIcon,
   mindmap: IllustratedMindmapIcon,
   textbook: IllustratedTextbookIcon,
+  handout: IllustratedTextbookIcon,
 };
 
 /** 快捷入口类型对应的图标 */

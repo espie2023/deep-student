@@ -5,7 +5,7 @@ import {
   StudyBlocksIcon, StudyBooksIcon, StudyCardsIcon, StudyChatIcon,
   StudyMagicWandIcon, StudyMediaIcon, StudySettingsIcon, StudyTodoIcon,
 } from '@/components/icons/StudySidebarIcons';
-import { Database, ChalkboardTeacher, Notebook, ShieldCheck } from '@phosphor-icons/react';
+import { Database, ChalkboardTeacher, Notebook, ShieldCheck, BookOpenText } from '@phosphor-icons/react';
 
 const LazyAdminWorkbench = lazy(() =>
   import('@/features/workspace-auth/AdminWorkbench').then((m) => ({ default: m.AdminWorkbench })),
@@ -15,6 +15,9 @@ const LazyTeacherWorkbench = lazy(() =>
 );
 const LazyStudentWorkbench = lazy(() =>
   import('@/features/workspace-teaching/StudentWorkbench').then((m) => ({ default: m.StudentWorkbench })),
+);
+const LazyHandoutStudio = lazy(() =>
+  import('@/features/handout-studio').then((m) => ({ default: m.HandoutStudio })),
 );
 
 function CampusAdminShellView() {
@@ -26,6 +29,9 @@ function TeacherTeachingShellView() {
 function StudentAssignmentsShellView() {
   return createElement(Suspense, { fallback: null }, createElement(LazyStudentWorkbench));
 }
+function HandoutStudioShellView() {
+  return createElement(Suspense, { fallback: null }, createElement(LazyHandoutStudio));
+}
 
 // No page imports: App's existing hooks keep the exact memoized content elements,
 // props, Suspense boundaries and import timing. This component adds no DOM.
@@ -35,6 +41,7 @@ const views: ShellView[] = ([
   { id: 'campus-admin', contentKey: 'dashboardContent', titleKey: 'workbench:apps.campusAdmin', extraClass: 'overflow-hidden', component: CampusAdminShellView },
   { id: 'teacher-qbank', contentKey: 'dashboardContent', titleKey: 'workbench:apps.teacherQbank', extraClass: 'overflow-hidden', component: TeacherTeachingShellView },
   { id: 'student-assignments', contentKey: 'dashboardContent', titleKey: 'workbench:apps.studentAssignments', extraClass: 'overflow-hidden', component: StudentAssignmentsShellView },
+  { id: 'handout-studio', contentKey: 'dashboardContent', titleKey: 'workbench:apps.handoutStudio', extraClass: 'overflow-hidden', component: HandoutStudioShellView },
   { id: 'dashboard', contentKey: 'dashboardContent', titleKey: 'common:navigation.dashboard', extraClass: 'overflow-hidden' },
   { id: 'settings', contentKey: 'settingsContent', titleKey: 'sidebar:navigation.settings', extraClass: 'overflow-hidden', shell: { sidebarKind: 'settings', sidebarOwnsBackNavigation: true, hideExpandedSidebarToggle: true, contentClass: 'settings-view' } },
   { id: 'task-dashboard', contentKey: 'taskDashboardContent', titleKey: 'sidebar:navigation.flashcards', shell: { cardsHubTabs: true } },
@@ -67,6 +74,9 @@ const nav: ShellNavItem[] = ([
   { id: 'student-assignments', viewId: 'student-assignments', labelKey: 'workbench:apps.studentAssignments', fallback: '我的作业与错题', icon: Notebook,
     desktop: { placement: 'primary' },
     mobile: { placement: 'launcher', label: { key: 'workbench:apps.studentAssignments', fallback: '作业错题' }, ariaLabel: { key: 'workbench:apps.studentAssignments', fallback: '我的作业与错题' } } },
+  { id: 'handout-studio', viewId: 'handout-studio', labelKey: 'workbench:apps.handoutStudio', fallback: '讲义管理', icon: BookOpenText,
+    desktop: { placement: 'primary' },
+    mobile: { placement: 'launcher', label: { key: 'workbench:apps.handoutStudio', fallback: '讲义' }, ariaLabel: { key: 'workbench:apps.handoutStudio', fallback: '讲义管理' } } },
   { id: 'chat-v2', viewId: 'chat-v2', labelKey: 'sidebar:navigation.chat_v2', fallback: '新会话', icon: StudyChatIcon,
     desktop: { placement: 'primary', chatScope: true, action: 'new-session', omitFallback: true },
     mobile: { placement: 'launcher', label: { key: 'sidebar:navigation.launcher.chat_v2', fallback: '会话' }, ariaLabel: { key: 'sidebar:navigation.sessions', fallback: '会话' } } },

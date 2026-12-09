@@ -9,6 +9,7 @@ import {
   Plus,
   ArrowLeft,
   CircleNotch,
+  BookOpenText,
 } from '@phosphor-icons/react';
 import { practiceApi, type PracticeSummary } from '@/api/practiceApi';
 import type { GeneratedPaper } from '@/stores/questionBankStore';
@@ -179,6 +180,20 @@ export default function PaperLibrary({ examId, readOnly, onStartPaper, onOpenPra
             >
               {busy ? <CircleNotch size={16} className="animate-spin" /> : <Download size={16} />}
               {t('paper.export')}
+            </DsButton>
+            <DsButton
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                window.dispatchEvent(
+                  new CustomEvent('ds-open-handout-studio', {
+                    detail: { examId, paperId: selected.id, paperTitle: selected.title },
+                  }),
+                );
+              }}
+            >
+              <BookOpenText size={16} />
+              讲义排版
             </DsButton>
           </div>
           <PracticeRecords scopeId={examId} paperId={selected.id} onOpen={onOpenPractice} readOnly={readOnly} />

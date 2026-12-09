@@ -565,6 +565,44 @@ export async function handleWorkspaceTeachingHttp(
       return true;
     }
 
+    // ------------------------------------------------------------------ Handout Studio Presets
+    if (pathname === '/api/teaching/handouts' && method === 'GET') {
+      sendJson(res, 200, { handouts: teachingStore.listHandoutPresets(principal) });
+      return true;
+    }
+
+    if (pathname === '/api/teaching/handouts' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const handout = teachingStore.saveHandoutPreset(principal, {
+        title: String(body.title ?? ''),
+        templateId: String(body.templateId ?? 'handout_lecture'),
+        options: (body.options && typeof body.options === 'object' ? body.options : {}) as Record<string, unknown>,
+        items: Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [],
+      });
+      sendJson(res, 201, { handout });
+      return true;
+    }
+
+    const handoutItemMatch = /^\/api\/teaching\/handouts\/([^/]+)$/.exec(pathname);
+    if (handoutItemMatch && method === 'PUT') {
+      const body = await readJsonBody(req);
+      const handout = teachingStore.saveHandoutPreset(principal, {
+        id: decodeURIComponent(handoutItemMatch[1]!),
+        title: String(body.title ?? ''),
+        templateId: String(body.templateId ?? 'handout_lecture'),
+        options: (body.options && typeof body.options === 'object' ? body.options : {}) as Record<string, unknown>,
+        items: Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [],
+      });
+      sendJson(res, 200, { handout });
+      return true;
+    }
+
+    if (handoutItemMatch && method === 'DELETE') {
+      teachingStore.deleteHandoutPreset(principal, decodeURIComponent(handoutItemMatch[1]!));
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
     sendJson(res, 404, { error: 'Unknown teaching API endpoint' });
     return true;
   } catch (error) {

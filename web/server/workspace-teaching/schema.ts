@@ -238,6 +238,19 @@ CREATE TABLE IF NOT EXISTS resource_owners (
   PRIMARY KEY (school_id, entity_id)
 );
 CREATE INDEX IF NOT EXISTS idx_ro_owner ON resource_owners(school_id, owner_id);
+
+CREATE TABLE IF NOT EXISTS handout_presets (
+  id TEXT PRIMARY KEY,
+  school_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  template_id TEXT NOT NULL,
+  options_json TEXT NOT NULL,
+  items_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hp_owner ON handout_presets(school_id, owner_id, updated_at DESC);
 `;
 
 export function initializeWorkspaceTeachingSchema(db: Database.Database): void {

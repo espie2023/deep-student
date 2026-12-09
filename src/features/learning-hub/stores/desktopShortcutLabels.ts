@@ -25,6 +25,10 @@ const PRESET_LABELS = {
     fallback: 'Exam Sets',
     legacy: ['题目集', 'Exam Sets', 'Question Sets', 'Question Set'],
   },
+  'resourceType.handout': {
+    fallback: 'Handout Studio',
+    legacy: ['讲义管理', 'Handout Studio', 'Handouts'],
+  },
   'resourceType.essay': {
     fallback: 'Essay Reviews',
     legacy: ['作文批改', '作文', 'Essay Reviews', 'Essay Grading', 'Essays', 'Essay'],

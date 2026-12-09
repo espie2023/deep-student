@@ -12,6 +12,7 @@ export type CurrentView =
   | 'campus-admin'      // 校区管理（管理员）
   | 'teacher-qbank'     // 教学管理（教师与管理员共用，按 Scope 区分视图）
   | 'student-assignments' // 我的作业与错题（学生）
+  | 'handout-studio'    // 讲义管理（自动排版、预览与多格式导出）
   | 'chat-v2'           // Chat V2 正式入口（主入口）
   | 'sandbox-workbench' // Sandbox 工作台（HTML / Preview workbench）
   | 'settings'

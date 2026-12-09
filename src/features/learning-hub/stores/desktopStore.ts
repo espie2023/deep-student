@@ -43,7 +43,7 @@ export type ShortcutType =
 /**
  * 应用类型（用于 app 类型快捷方式）
  */
-export type AppType = 'note' | 'exam' | 'essay' | 'translation' | 'mindmap' | 'textbook';
+export type AppType = 'note' | 'exam' | 'essay' | 'translation' | 'mindmap' | 'textbook' | 'handout';
 
 /**
  * 应用动作
@@ -121,6 +121,7 @@ const PRESET_DEFINITIONS: readonly PresetDefinition[] = [
   { presetKey: 'desktop.presets.mindmaps', type: 'quickAccess', target: { quickAccessType: 'mindmaps' } },
   { presetKey: 'desktop.presets.favorites', type: 'quickAccess', target: { quickAccessType: 'favorites' } },
   { presetKey: 'desktop.presets.recentAccess', type: 'quickAccess', target: { quickAccessType: 'recent' } },
+  { presetKey: 'resourceType.handout', type: 'app', target: { appType: 'handout', action: 'list' } },
 ];
 
 /**
@@ -598,7 +599,7 @@ export const useDesktopStore = create<DesktopState>()(
         if (shortcuts.length > 0) return; // 已有快捷方式，仅执行兼容迁移
 
         // 添加默认快捷方式
-        const defaultPresets = [0, 1, 2, 3, 4]; // 笔记、题目集、作文、翻译、思维导图应用
+        const defaultPresets = [0, 1, 12, 2, 3, 4]; // 笔记、题目集、讲义管理、作文、翻译、思维导图应用
         defaultPresets.forEach(index => {
           get().addFromPreset(index);
         });

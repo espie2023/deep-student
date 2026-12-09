@@ -10,6 +10,7 @@ const SHELL_VIEW_TO_APP_TYPE: Readonly<Record<string, string>> = {
   'campus-admin': 'campus-admin',
   'teacher-qbank': 'teacher-qbank',
   'student-assignments': 'student-assignments',
+  'handout-studio': 'handout-studio',
   'chat-v2': 'chat',
   'learning-hub': 'files',
   media: 'media',

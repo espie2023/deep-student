@@ -580,4 +580,48 @@ describe('Phase 2: Teaching Loop Acceptance Suite (A02 - A09)', () => {
       f.authStore.close();
     }
   });
+
+  it('Handout Studio presets CRUD and strict owner isolation', async () => {
+    const f = await setupCampusFixture();
+    try {
+      const saved = f.teachingStore.saveHandoutPreset(f.pMathA, {
+        title: '高二立体几何专题讲义',
+        templateId: 'handout_lecture',
+        options: { answerOutputMode: 'last_page', showToc: true },
+        items: [{ questionId: 'q1', examId: 'e1', examName: '数学题集' }],
+      });
+      expect(saved.id).toBeTruthy();
+      expect(f.teachingStore.listHandoutPresets(f.pMathA)).toHaveLength(1);
+      // Teacher B & Student A cannot see Teacher A's handout preset
+      expect(f.teachingStore.listHandoutPresets(f.pMathB)).toHaveLength(0);
+      expect(f.teachingStore.listHandoutPresets(f.pStuA)).toHaveLength(0);
+
+      // Teacher B cannot overwrite or delete Teacher A's handout preset
+      expect(() =>
+        f.teachingStore.saveHandoutPreset(f.pMathB, {
+          id: saved.id,
+          title: '越权篡改',
+          templateId: 'exam_standard',
+          options: {},
+          items: [],
+        }),
+      ).toThrow(TeachingError);
+      expect(() => f.teachingStore.deleteHandoutPreset(f.pMathB, saved.id)).toThrow(TeachingError);
+
+      // Owner can update and delete
+      const updated = f.teachingStore.saveHandoutPreset(f.pMathA, {
+        id: saved.id,
+        title: '高二立体几何专题讲义（定稿）',
+        templateId: 'teacher_annotated',
+        options: { answerOutputMode: 'inline_in_blank' },
+        items: [{ questionId: 'q1', examId: 'e1', examName: '数学题集' }],
+      });
+      expect(updated.title).toBe('高二立体几何专题讲义（定稿）');
+      f.teachingStore.deleteHandoutPreset(f.pMathA, saved.id);
+      expect(f.teachingStore.listHandoutPresets(f.pMathA)).toHaveLength(0);
+    } finally {
+      f.teachingStore.close();
+      f.authStore.close();
+    }
+  });
 });

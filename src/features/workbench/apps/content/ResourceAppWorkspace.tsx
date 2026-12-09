@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import {
   ArrowClockwise,
+  BookOpenText,
   ClockCounterClockwise,
   ClipboardText,
   DotsThree,
@@ -913,6 +914,22 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
           }}
         >
           布置为作业
+        </AppMenuItem>
+      )}
+      {type === 'exam' && (
+        <AppMenuItem
+          icon={<BookOpenText size={15} />}
+          onClick={(event) => {
+            event.stopPropagation();
+            setOpenMenu(null);
+            void workbenchBus.launch({
+              typeId: 'handout-studio',
+              payload: { examId: item.id, examName: getDisplayName(item) },
+              reason: 'api',
+            });
+          }}
+        >
+          生成讲义 / 排版导出
         </AppMenuItem>
       )}
       {(canShareItems || canAssignExam) && <AppMenuSeparator />}

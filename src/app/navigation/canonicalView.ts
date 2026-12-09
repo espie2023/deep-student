@@ -38,6 +38,7 @@ const BASE_CANONICAL_VIEWS: CurrentView[] = [
   'campus-admin',
   'teacher-qbank',
   'student-assignments',
+  'handout-studio',
   'chat-v2',
   'sandbox-workbench',
   'settings',
