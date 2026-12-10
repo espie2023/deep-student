@@ -307,7 +307,7 @@ export function createQbankPlugin(options: QbankPluginOptions = {}): HostPlugin 
       'qbank_resolve_authoring_route',
       'qbank_export_document', 'qbank_export_portable', 'qbank_export_paper_docx',
       'qbank_crop_source_image', 'qbank_remove_question_image',
-      'qbank_ai_generate_questions', 'qbank_cancel_generation_task', 'qbank_cancel_grading', 'qbank_ai_grade', 'qbank_legacy_audit',
+      'qbank_ai_generate_questions', 'qbank_ai_classify_question', 'qbank_cancel_generation_task', 'qbank_cancel_grading', 'qbank_ai_grade', 'qbank_legacy_audit',
       'qbank_legacy_migrate_selected',
       'qbank_get_source_page', 'qbank_get_source_images',
       'qbank_reparse_report', 'qbank_reparse_resolve',

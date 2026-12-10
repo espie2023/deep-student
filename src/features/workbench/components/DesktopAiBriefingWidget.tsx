@@ -3,9 +3,9 @@
  *
  * 此前复用 AI 仪表盘的 GenerativeUI intent（两张统计卡 + 把同样五个数字再列一遍的表 + 按钮），
  * 在日程下方的窄栏里纵向堆得很高、常被截断。桌面组件改为紧凑布局：
- * - 卡片 / 错题 / 笔记 / 待办四格一行，数字为主、标签为辅；0 弱化，逾期待办单独标红；
- * - 每格可点：三条复习线进各自的复习（与对话首页「今日待复习」同一入口），待办打开待办；
- * - 底部「开始复习」（无到期时隐藏）与「打开题目集」。
+ * - 错题 / 笔记 / 待办三格一行，逾期待办单独标红；
+ * - 错题和笔记进入各自的复习，待办打开待办；
+ * - 底部「开始复习」（无到期时隐藏）与「打开题库」。
  * AI 仪表盘窗口仍用完整 intent（buildLearningBriefingIntent），不受影响。
  */
 import React, { useMemo, useRef, useSyncExternalStore } from 'react';
@@ -21,10 +21,6 @@ import { WallpaperReplica } from '../core/liquidGlassLens';
 import { useAdaptiveGlassTone } from '../core/useAdaptiveGlassTone';
 import { workbenchBus } from '../core/workbenchBus';
 import { useWindowStore } from '../core/windowStore';
-import {
-  getFlashcardsDueCount,
-  subscribeFlashcardsDueCount,
-} from '../apps/system/flashcardsDueSource';
 import {
   getTodoAgendaSnapshot,
   subscribeTodoAgenda,
@@ -49,7 +45,6 @@ export const DesktopAiBriefingWidget: React.FC = React.memo(() => {
   const widgetRef = useRef<HTMLElement | null>(null);
   useAdaptiveGlassTone(widgetRef);
   const [collapsed, toggleCollapsed] = useDesktopWidgetCollapsed('briefing');
-  const dueCards = useSyncExternalStore(subscribeFlashcardsDueCount, getFlashcardsDueCount, () => 0);
   const agenda = useSyncExternalStore(subscribeTodoAgenda, getTodoAgendaSnapshot, getTodoAgendaSnapshot);
   const today = useSyncExternalStore(subscribeTodayLearning, getTodayLearningSnapshot, getTodayLearningSnapshot);
 
@@ -78,7 +73,7 @@ export const DesktopAiBriefingWidget: React.FC = React.memo(() => {
     [t],
   );
 
-  const totalDue = dueCards + today.mistakes + today.notes;
+  const totalDue = today.mistakes + today.notes;
   const hasNotesInLibrary = typeof today.notesTotal === 'number' && today.notesTotal > 0;
   const notesTile: BriefingTile =
     today.notes > 0
@@ -109,7 +104,6 @@ export const DesktopAiBriefingWidget: React.FC = React.memo(() => {
             onOpen: () => openTodayReviewTarget('notes'),
           };
   const tiles: BriefingTile[] = [
-    { key: 'cards', label: t('generativeUi:workbench.briefing.tile_cards'), count: dueCards, onOpen: () => openTodayReviewTarget('cards') },
     { key: 'mistakes', label: t('generativeUi:workbench.briefing.tile_mistakes'), count: today.mistakes, onOpen: () => openTodayReviewTarget('mistakes') },
     notesTile,
     {

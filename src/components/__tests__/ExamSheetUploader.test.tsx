@@ -138,24 +138,18 @@ describe('ExamSheetUploader (streamlined layout)', () => {
 
   it('keeps selection in the draft and commits only selected local identities', async () => {
     const onUploadSuccess = vi.fn();
+    const draft = { ...detailWith([card('old-1')]), draft_job_id: 'job_1', draft_version: 3,
+      draft_document: { questions: [
+        { local_id: 'new-1', content: 'question new-1', question_type: 'single_choice' },
+        { local_id: 'new-2', content: 'question new-2', question_type: 'single_choice' },
+      ] } };
     mocks.invoke.mockImplementation(async (cmd: string) => {
-      if (cmd === 'import_question_bank_stream') {
-        return { ...detailWith([card('old-1')]), draft_job_id: 'job_1', draft_version: 3,
-          draft_document: { questions: [
-            { local_id: 'new-1', content: 'question new-1', question_type: 'single_choice' },
-            { local_id: 'new-2', content: 'question new-2', question_type: 'single_choice' },
-          ] } };
-      }
       if (cmd === 'qbank_commit_authoring_draft') return { committed: true, exam_id: 'exam_1' };
       return true;
     });
     mocks.updateExamSheetCards.mockResolvedValue(detailWith([card('old-1'), card('new-1')]));
 
-    render(<ExamSheetUploader sessionId="exam_1" onUploadSuccess={onUploadSuccess} />);
-    selectFiles([docx()]);
-    await act(async () => {
-      fireEvent.click(await screen.findByTestId('exam-uploader-start'));
-    });
+    render(<ExamSheetUploader sessionId="exam_1" initialDraft={draft} onUploadSuccess={onUploadSuccess} />);
 
     const rows = await screen.findAllByTestId('exam-uploader-summary-question');
     expect(rows).toHaveLength(2);
@@ -222,25 +216,19 @@ describe('ExamSheetUploader (streamlined layout)', () => {
 
   it('includes toggled review tag overrides (e.g. 待校对) when committing the draft', async () => {
     const onUploadSuccess = vi.fn();
+    const draft = {
+      ...detailWith([]),
+      draft_job_id: 'job_1',
+      draft_version: 2,
+      draft_document: { questions: [{ local_id: 'q1', content: 'draft question', tags: [] }] },
+    };
     mocks.invoke.mockImplementation(async (cmd: string) => {
-      if (cmd === 'import_question_bank_stream') {
-        return {
-          ...detailWith([]),
-          draft_job_id: 'job_1',
-          draft_version: 2,
-          draft_document: { questions: [{ local_id: 'q1', content: 'draft question', tags: [] }] },
-        };
-      }
       if (cmd === 'qbank_commit_authoring_draft') {
         return { committed: true, exam_id: 'exam_1', partial: false, needs_review: false };
       }
       return true;
     });
-    render(<ExamSheetUploader sessionId="exam_1" onUploadSuccess={onUploadSuccess} />);
-    selectFiles([docx()]);
-    await act(async () => {
-      fireEvent.click(await screen.findByTestId('exam-uploader-start'));
-    });
+    render(<ExamSheetUploader sessionId="exam_1" initialDraft={draft} onUploadSuccess={onUploadSuccess} />);
 
     const proofreadBtn = await screen.findByRole('button', { name: '待校对' });
     fireEvent.click(proofreadBtn);
@@ -256,5 +244,27 @@ describe('ExamSheetUploader (streamlined layout)', () => {
       tagOverrides: { q1: ['待校对'] },
     });
     expect(onUploadSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('automatically commits complete recognition and preserves its classification tags', async () => {
+    const onUploadSuccess = vi.fn();
+    const updated = detailWith([card('q1', { tags: ['学科：数学', '年级：待分类'] })]);
+    mocks.getExamSheetSessionDetail.mockResolvedValue(updated);
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'import_question_bank_stream') return {
+        ...detailWith([]), draft_job_id: 'job_1', draft_version: 2,
+        draft_document: { questions: [{ local_id: 'q1', tags: ['学科：数学', '年级：待分类'] }] },
+      };
+      if (command === 'qbank_commit_authoring_draft') return { committed: true, exam_id: 'exam_1' };
+      return null;
+    });
+    render(<ExamSheetUploader sessionId="exam_1" onUploadSuccess={onUploadSuccess} />);
+    selectFiles([docx()]);
+    fireEvent.click(await screen.findByTestId('exam-uploader-start'));
+    await waitFor(() => expect(onUploadSuccess).toHaveBeenCalledWith(updated));
+    expect(mocks.invoke).toHaveBeenCalledWith('qbank_commit_authoring_draft', {
+      jobId: 'job_1', selectedLocalIds: ['q1'], expectedVersion: 2,
+    });
+    expect(screen.queryByText('exam_sheet:uploader.confirm_import')).not.toBeInTheDocument();
   });
 });

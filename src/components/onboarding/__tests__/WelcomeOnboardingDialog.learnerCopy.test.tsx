@@ -36,7 +36,7 @@ describe('U01 zero-hint learner-friendly onboarding copy (zh-CN & en-US)', () =>
 
     expect(screen.getByTestId('welcome-feature-card-hub').textContent).toContain('导入学习资料');
     expect(screen.getByTestId('welcome-feature-card-chat').textContent).toContain('向 AI 提问与记笔记');
-    expect(screen.getByTestId('welcome-feature-card-anki').textContent).toContain('制作闪卡与复习');
+    expect(screen.getByTestId('welcome-feature-card-qbank').textContent).toContain('整理题库');
     expect(text).not.toMatch(JARGON_PATTERN);
     expect(text).not.toMatch(/\p{Extended_Pictographic}/u);
   });
@@ -58,7 +58,7 @@ describe('U01 zero-hint learner-friendly onboarding copy (zh-CN & en-US)', () =>
 
     expect(screen.getByTestId('welcome-feature-card-hub').textContent).toContain('Import your study materials');
     expect(screen.getByTestId('welcome-feature-card-chat').textContent).toContain('Ask AI & take notes');
-    expect(screen.getByTestId('welcome-feature-card-anki').textContent).toContain('Make flashcards & review');
+    expect(screen.getByTestId('welcome-feature-card-qbank').textContent).toContain('Organize question banks');
     expect(text).not.toMatch(JARGON_PATTERN);
     expect(text).not.toMatch(/\p{Extended_Pictographic}/u);
   });

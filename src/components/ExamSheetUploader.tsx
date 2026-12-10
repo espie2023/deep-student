@@ -726,6 +726,27 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
     if (initialDraft) showSummary(initialDraft);
   }, [initialDraft, showSummary]);
 
+  const finishImport = useCallback(async (detail: ImportDraftResponse, attempt: ImportAttempt) => {
+    const questions = detail.draft_document?.questions;
+    if (onUploadSuccess && detail.draft_job_id && detail.draft_version != null && questions?.length && !draftRequiresReview(detail)) {
+      try {
+        const receipt = await invoke<{ committed: boolean; exam_id: string }>('qbank_commit_authoring_draft', {
+          jobId: detail.draft_job_id,
+          selectedLocalIds: questions.map(question => question.local_id),
+          expectedVersion: detail.draft_version,
+        });
+        if (!receipt.committed) throw new Error(t('exam_sheet:uploader.commit_not_confirmed'));
+        const updated = await TauriAPI.getExamSheetSessionDetail(receipt.exam_id);
+        if (isCurrentImportAttempt(attempt)) onUploadSuccess(updated);
+        return;
+      } catch (error) {
+        if (!isCurrentImportAttempt(attempt)) return;
+        showGlobalNotification('error', errorMessageOf(error));
+      }
+    }
+    if (isCurrentImportAttempt(attempt)) showSummary(detail);
+  }, [isCurrentImportAttempt, onUploadSuccess, showSummary, t]);
+
   // 导入前快照已有题目 ID（追加导入时用于区分本次新增）；失败返回 null（退回统计全部）
   const snapshotBaselineCardIds = useCallback(async (): Promise<Set<string> | null> => {
     if (!sessionId) return new Set();
@@ -835,7 +856,7 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
       setLlmProgress({ percent: 5, message: t('exam_sheet:uploader.parsing_document') });
       const response = await runStreamImport(attempt, content, format, name, sourceRanges);
       if (!isCurrentImportAttempt(attempt)) return;
-      showSummary(response);
+      await finishImport(response, attempt);
     } catch (err: unknown) {
       const errorMessage = errorMessageOf(err);
       debugLog.error('[ExamSheetUploader] 导入失败:', err);
@@ -859,7 +880,7 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
         setIsCancelling(false);
       }
     }
-  }, [selectedFiles, qbankName, resolvedSessionName, sessionId, isLLMProcessing, rangeFailure, t, beginImportAttempt, isCurrentImportAttempt, snapshotBaselineCardIds, runStreamImport, showSummary, captureRangeFailure]);
+  }, [selectedFiles, qbankName, resolvedSessionName, sessionId, isLLMProcessing, rangeFailure, t, beginImportAttempt, isCurrentImportAttempt, snapshotBaselineCardIds, runStreamImport, finishImport, captureRangeFailure]);
 
   // Selection changes the draft only. Formal writes happen in this transaction.
   const handleConfirmSummary = useCallback(async () => {
@@ -1131,7 +1152,7 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
       });
 
       if (!isCurrentImportAttempt(attempt)) return;
-      showSummary(response);
+      await finishImport(response, attempt);
     } catch (err: unknown) {
       debugLog.error('[ExamSheetUploader] 断点续导失败:', err);
       if (!isCurrentImportAttempt(attempt)) return;
@@ -1148,7 +1169,7 @@ export const ExamSheetUploader: React.FC<ExamSheetUploaderProps> = ({
         setIsResumeRun(false);
       }
     }
-  }, [resumableSession, isLLMProcessing, beginImportAttempt, isCurrentImportAttempt, showSummary, captureRangeFailure, t]);
+  }, [resumableSession, isLLMProcessing, beginImportAttempt, isCurrentImportAttempt, finishImport, captureRangeFailure, t]);
 
   const hasFiles = selectedFiles.length > 0;
   const fileInputs = (

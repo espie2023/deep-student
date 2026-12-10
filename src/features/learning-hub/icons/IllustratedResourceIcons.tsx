@@ -17,6 +17,8 @@ import essayUrl from '@/features/workbench/icons/app-icons/essay.svg';
 import imageUrl from '@/features/workbench/icons/app-icons/image.svg';
 import fileUrl from '@/features/workbench/icons/app-icons/file.svg';
 import mindmapUrl from '@/features/workbench/icons/app-icons/mindmap.svg';
+import skillsUrl from '@/features/workbench/icons/app-icons/skills.svg';
+import todoUrl from '@/features/workbench/icons/app-icons/todo.svg';
 
 const defaultSize = 48;
 
@@ -47,3 +49,5 @@ export const IllustratedEssayIcon = makeIllustratedIcon(essayUrl, 'IllustratedEs
 export const IllustratedImageIcon = makeIllustratedIcon(imageUrl, 'IllustratedImageIcon');
 export const IllustratedGenericFileIcon = makeIllustratedIcon(fileUrl, 'IllustratedGenericFileIcon');
 export const IllustratedMindmapIcon = makeIllustratedIcon(mindmapUrl, 'IllustratedMindmapIcon');
+export const IllustratedAiQuestionsIcon = makeIllustratedIcon(skillsUrl, 'IllustratedAiQuestionsIcon');
+export const IllustratedTeachingIcon = makeIllustratedIcon(todoUrl, 'IllustratedTeachingIcon');

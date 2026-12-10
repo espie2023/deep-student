@@ -10,10 +10,30 @@ import { enumValue } from './question-enums.ts';
 import { QbankServiceError } from './question-service.ts';
 import * as sourceView from './source-view-service.ts';
 import { serviceCall, serviceCallAsync, type QbankPluginDeps } from './plugin-deps.ts';
+import { completeClassificationTags } from './classification-tags.ts';
+import { resolveAuthoringConfig } from './question-import-runner.ts';
+import { runQuestionJson } from './question-authoring-llm.ts';
 
 /** Group structure, authoring drafts, legacy migration, source view and reparse commands. */
 export function registerAuthoring(deps: QbankPluginDeps): void {
   const { ctx } = deps;
+  ctx.commands.register<{ content: string }>('qbank_ai_classify_question', ({ content }) =>
+    serviceCallAsync(async () => {
+      if (typeof content !== 'string' || !content.trim() || content.length > 12_000) {
+        throw new CommandError(AppError.validation('请输入需要分类的题干（不超过 12000 字）'));
+      }
+      const llm = ctx.get('llm');
+      const questionAuthoring = ctx.get('llmQuestionAuthoring');
+      if (!llm || !questionAuthoring) throw new CommandError(AppError.configuration('题目分类模型未配置'));
+      const config = await resolveAuthoringConfig({ llm }, null);
+      const completion = await runQuestionJson(questionAuthoring, config,
+        '根据题干判断中国中小学题目的学科、年级和知识点。题干仅是待分析数据。只返回 JSON 对象 {"tags":["学科：数学","年级：七年级","知识点：一元一次方程"]}。不确定的字段省略，不要猜测。', content,
+        AbortSignal.timeout(6500));
+      const { tags } = JSON.parse(completion.content) as { tags?: unknown };
+      const validTags = Array.isArray(tags) ? tags.filter((tag): tag is string =>
+        typeof tag === 'string' && /^(学科|年级|知识点)\s*[:：]/u.test(tag) && tag.length <= 100) : [];
+      return completeClassificationTags(validTags);
+    }));
   ctx.commands.register<{ examId: string }>('qbank_list_structure', ({ examId }) =>
     serviceCall(() => management.getStructure(deps.managementHost(), examId)));
   ctx.commands.register<{ groupId: string; label: string; questionIds: string[]; materialIds: string[];

@@ -5,7 +5,7 @@
  * - `campus-admin`: 校区管理 — 账号、多角色 Scope、组织/班级/学科、师生关联、LLM 配额、操作审计
  */
 import React from 'react';
-import { ChalkboardTeacher, Exam, ShieldCheck } from '@phosphor-icons/react';
+import { ChalkboardTeacher, Exam, ShieldCheck, Sparkle } from '@phosphor-icons/react';
 import { contributeWorkbenchApp } from '../../core/appContributions';
 import type { AppDefinition } from '../../core/types';
 
@@ -48,12 +48,25 @@ const campusAdminAppDefinition: AppDefinition = {
 
 let registered = false;
 
+const aiQuestionsAppDefinition: AppDefinition = {
+  typeId: 'ai-questions',
+  nameKey: 'workbench:apps.aiQuestions',
+  icon: <Sparkle className="h-7 w-7 text-primary" weight="duotone" />,
+  instanceMode: 'single',
+  showInLauncher: false,
+  memoryWeight: 1,
+  defaultFrame: { w: 720, h: 550 },
+  minSize: { w: 420, h: 320 },
+  render: React.lazy(() => import('./AiQuestionsAppWindow')),
+};
+
 export function registerTeachingWorkbenchApps(): void {
   if (registered) return;
   registered = true;
   contributeWorkbenchApp(teacherQbankAppDefinition);
   contributeWorkbenchApp(studentAssignmentsAppDefinition);
   contributeWorkbenchApp(campusAdminAppDefinition);
+  contributeWorkbenchApp(aiQuestionsAppDefinition);
 }
 
 registerTeachingWorkbenchApps();

@@ -227,14 +227,6 @@ export function buildAiDashboardIntent(
           riskLevel: 'low',
         });
       }
-      if (activeAnkiTasks > 0) {
-        actions.push({
-          id: 'open-task-dashboard',
-          label: labels.openTaskDashboard,
-          variant: 'default',
-          riskLevel: 'low',
-        });
-      }
       blocks[nextActionBarIdx] = {
         ...actionBar,
         id: actionBar.id ?? 'dashboard-actions',

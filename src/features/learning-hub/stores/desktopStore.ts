@@ -43,7 +43,7 @@ export type ShortcutType =
 /**
  * 应用类型（用于 app 类型快捷方式）
  */
-export type AppType = 'note' | 'exam' | 'essay' | 'translation' | 'mindmap' | 'textbook' | 'handout';
+export type AppType = 'note' | 'exam' | 'essay' | 'translation' | 'mindmap' | 'textbook' | 'handout' | 'materials' | 'teaching' | 'aiQuestions';
 
 /**
  * 应用动作
@@ -122,6 +122,9 @@ const PRESET_DEFINITIONS: readonly PresetDefinition[] = [
   { presetKey: 'desktop.presets.favorites', type: 'quickAccess', target: { quickAccessType: 'favorites' } },
   { presetKey: 'desktop.presets.recentAccess', type: 'quickAccess', target: { quickAccessType: 'recent' } },
   { presetKey: 'resourceType.handout', type: 'app', target: { appType: 'handout', action: 'list' } },
+  { presetKey: 'desktop.presets.materials', type: 'app', target: { appType: 'materials', action: 'list' } },
+  { presetKey: 'desktop.presets.teaching', type: 'app', target: { appType: 'teaching', action: 'list' } },
+  { presetKey: 'desktop.presets.aiQuestions', type: 'app', target: { appType: 'aiQuestions', action: 'list' } },
 ];
 
 /**
@@ -386,7 +389,7 @@ interface DesktopState {
  * - 0（无版本）：预设快捷方式只存翻译后的 name
  * - 1：预设快捷方式携带 presetKey，名称随界面语言解析
  */
-export const DESKTOP_STORE_VERSION = 1;
+export const DESKTOP_STORE_VERSION = 3;
 
 /** zustand persist migrate：旧数据回填 presetKey（并升级旧「新建…」入口） */
 export function migrateDesktopPersistedState(persisted: unknown): unknown {
@@ -396,7 +399,21 @@ export function migrateDesktopPersistedState(persisted: unknown): unknown {
   const shortcuts = backfillPresetKeys(
     migrateCreateShortcutsToAppEntries(state.shortcuts as DesktopShortcut[]),
   );
-  return { ...state, shortcuts };
+  if (shortcuts.length === 0) return { ...state, shortcuts };
+  const newPresets = getPresetAppShortcuts().slice(12).filter((preset) =>
+    !shortcuts.some((shortcut) => shortcut.type === 'app'
+      && shortcut.target.appType === preset.target.appType
+      && shortcut.target.action === 'list'));
+  const nextPosition = Math.max(...shortcuts.map((shortcut) => shortcut.position)) + 1;
+  return {
+    ...state,
+    shortcuts: [...shortcuts, ...newPresets.map((preset, index) => ({
+      ...preset,
+      id: generateId(),
+      position: nextPosition + index,
+      createdAt: new Date().toISOString(),
+    }))],
+  };
 }
 
 /**
@@ -599,7 +616,7 @@ export const useDesktopStore = create<DesktopState>()(
         if (shortcuts.length > 0) return; // 已有快捷方式，仅执行兼容迁移
 
         // 添加默认快捷方式
-        const defaultPresets = [0, 1, 12, 2, 3, 4]; // 笔记、题目集、讲义管理、作文、翻译、思维导图应用
+        const defaultPresets = [1, 13, 12, 15, 14, 0, 2, 3, 4];
         defaultPresets.forEach(index => {
           get().addFromPreset(index);
         });

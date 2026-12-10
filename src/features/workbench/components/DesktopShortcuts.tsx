@@ -49,20 +49,12 @@ import { useAppMenuRows } from './appMenuHost';
 import { DeskMenuRow } from './DeskMenuItems';
 import './DesktopShortcuts.css';
 import { isComposingKeyEvent } from '@/utils/isComposingKeyEvent';
+import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
+import { isAppAllowedForPrincipal } from '../core/appScopePolicy';
 
 // ---------------------------------------------------------------------------
 // 打开快捷方式（与资源库桌面 handleShortcutClick 同语义，落点换成 workbench 窗口）
 // ---------------------------------------------------------------------------
-
-const APP_TYPE_TO_QUICK_ACCESS: Record<AppType, QuickAccessType> = {
-  note: 'notes',
-  exam: 'exams',
-  essay: 'essays',
-  translation: 'translations',
-  mindmap: 'mindmaps',
-  textbook: 'textbooks',
-  handout: 'exams',
-};
 
 const APP_TYPE_TO_WORKBENCH_TYPE_ID: Record<Exclude<AppType, 'textbook'>, string> = {
   note: 'notes',
@@ -72,6 +64,9 @@ const APP_TYPE_TO_WORKBENCH_TYPE_ID: Record<Exclude<AppType, 'textbook'>, string
   // 思维导图与笔记共用统一知识工作区应用。
   mindmap: 'notes',
   handout: 'handout-studio',
+  materials: 'files',
+  teaching: 'teacher-qbank',
+  aiQuestions: 'ai-questions',
 };
 
 /** 可作为桌面快捷方式的资源类型（拖放认领时校验） */
@@ -129,7 +124,7 @@ export function openDesktopShortcut(
       const appType = shortcut.target.appType;
       if (!appType) return;
       if (appType === 'textbook') {
-        openFilesWithActivation('openQuickAccess', { type: APP_TYPE_TO_QUICK_ACCESS[appType] });
+        openFilesWithActivation('openQuickAccess', { type: 'textbooks' });
       } else if (appType === 'mindmap') {
         requestPreferMindmap();
         workbenchBus.launch({
@@ -550,9 +545,14 @@ export const DesktopShortcutsLayer: React.FC<DesktopShortcutsLayerProps> = ({ de
     })),
   );
   const rawShortcuts = useDesktopStore((state) => state.shortcuts);
+  const principal = useWorkspaceAuthStore((state) => state.principal);
   const shortcuts = useMemo(
-    () => [...rawShortcuts].sort((a, b) => a.position - b.position),
-    [rawShortcuts],
+    () => rawShortcuts.filter((shortcut) => {
+      const app = shortcut.target.appType;
+      if (shortcut.type !== 'app' || !app || app === 'textbook') return true;
+      return isAppAllowedForPrincipal(APP_TYPE_TO_WORKBENCH_TYPE_ID[app], principal);
+    }).sort((a, b) => a.position - b.position),
+    [rawShortcuts, principal],
   );
   const shortcutsRef = useRef(shortcuts);
   shortcutsRef.current = shortcuts;

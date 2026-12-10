@@ -314,7 +314,7 @@ function DockImpl({
   React.useEffect(() => appRegistry.subscribe(() => setRegistryVersion((v) => v + 1)), []);
   const pinned = React.useMemo(() => {
     void registryVersion;
-    const filtered = rawPinned.filter((id) => isAppAllowedForPrincipal(id, principal));
+    const filtered = rawPinned.filter((id) => id !== 'handout-studio' && isAppAllowedForPrincipal(id, principal));
     const roleIcons = getRoleDockIconsForPrincipal(principal);
     const merged = [...filtered];
     for (const iconId of roleIcons) {
@@ -393,7 +393,8 @@ function DockImpl({
     [overflowOpen, onOverflowOutsidePointerDown, onOverflowKeyDown],
   );
 
-  const runningExtra = runningTypeIds.filter((id) => !pinned.includes(id));
+  const runningExtra = runningTypeIds.filter((id) =>
+    id !== 'handout-studio' && isAppAllowedForPrincipal(id, principal) && !pinned.includes(id));
   const appOrderedIds = [...pinned, ...runningExtra];
   const minimizedSlotIds = [
     ...visibleMinimized.map((w) => getMinimizedDockItemKey(w.id)),

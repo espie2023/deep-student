@@ -49,12 +49,24 @@ describe('desktop learning app shortcuts', () => {
     expect(migrated.name).toBe(getPresetAppShortcuts()[0].name);
   });
 
-  it('initializes the desktop with five learning app entries', () => {
+  it('initializes the desktop with the teacher tools and existing learning apps', () => {
     useDesktopStore.getState().initDefaultShortcuts();
 
     const shortcuts = useDesktopStore.getState().shortcuts;
-    expect(shortcuts).toHaveLength(5);
+    expect(shortcuts.map(shortcut => shortcut.target.appType)).toEqual([
+      'exam', 'materials', 'handout', 'aiQuestions', 'teaching', 'note', 'essay', 'translation', 'mindmap',
+    ]);
+    expect(shortcuts.some((shortcut) => shortcut.target.appType === 'handout')).toBe(true);
     expect(shortcuts.every((shortcut) => shortcut.target.action === 'list')).toBe(true);
+  });
+
+  it('adds teacher tools to existing desktops without duplicates', () => {
+    useDesktopStore.getState().addFromPreset(0);
+    const previous = { shortcuts: useDesktopStore.getState().shortcuts };
+    const migrated = migrateDesktopPersistedState(previous) as { shortcuts: DesktopShortcut[] };
+    expect(migrated.shortcuts.map((shortcut) => shortcut.target.appType)).toEqual(['note', 'handout', 'materials', 'teaching', 'aiQuestions']);
+    const migratedAgain = migrateDesktopPersistedState(migrated) as { shortcuts: DesktopShortcut[] };
+    expect(migratedAgain.shortcuts).toHaveLength(5);
   });
 });
 
@@ -129,6 +141,10 @@ describe('desktop preset shortcut labels follow the UI language', () => {
       'Mind Maps',
       'Favorites',
       '笔记',
+      'Handout Studio',
+      'Teaching Materials',
+      'Teaching Management',
+      'AI Question Generation',
     ]);
   });
 

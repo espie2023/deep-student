@@ -30,6 +30,19 @@ it('test_ensure_layout_creates_directories', () => {
   for (const slot of ['slotA', 'slotB', 'slotC', 'slotD'] as const) expect(fs.statSync(manager.slotDir(slot)).isDirectory()).toBe(true);
   expect(fs.existsSync(manager.statePath)).toBe(true);
 });
+it('keeps web account and teaching databases at the root during study data migration', () => {
+  const webFiles = ['workspace_auth.db', 'workspace_auth.db-wal', 'workspace_teaching.db', 'workspace_teaching.db-shm'];
+  for (const name of webFiles) fs.writeFileSync(path.join(base, name), name);
+  fs.writeFileSync(path.join(base, 'vfs.db'), 'legacy study data');
+
+  manager.ensureLayout();
+
+  for (const name of webFiles) {
+    expect(fs.readFileSync(path.join(base, name), 'utf8')).toBe(name);
+    expect(fs.existsSync(path.join(manager.slotDir('slotA'), name))).toBe(false);
+  }
+  expect(fs.readFileSync(path.join(manager.slotDir('slotA'), 'vfs.db'), 'utf8')).toBe('legacy study data');
+});
 it('test_mark_pending_switch', () => {
   manager.ensureLayout(); populate('slotB'); manager.markPendingSwitch('slotB');
   expect(manager.readState().pending).toBe('slotB');

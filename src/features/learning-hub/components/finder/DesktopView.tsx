@@ -10,6 +10,7 @@
  * @since 2026-01-31
  */
 
+import { workbenchBus } from '@/features/workbench/core/workbenchBus';
 import React, { useCallback, useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { Z_INDEX } from '@/config/zIndex';
@@ -626,14 +627,21 @@ export function DesktopView({
             window.dispatchEvent(new CustomEvent('ds-open-handout-studio', { detail: {} }));
             break;
           }
-          const typeToQuickAccess: Record<AppType, QuickAccessType> = {
+          if (shortcut.target.appType === 'teaching' || shortcut.target.appType === 'aiQuestions') {
+            workbenchBus.launch({
+              typeId: shortcut.target.appType === 'teaching' ? 'teacher-qbank' : 'ai-questions',
+              reason: 'shortcut',
+            });
+            break;
+          }
+          const typeToQuickAccess: Record<Exclude<AppType, 'handout' | 'teaching' | 'aiQuestions'>, QuickAccessType> = {
             note: 'notes',
             exam: 'exams',
             essay: 'essays',
             translation: 'translations',
             mindmap: 'mindmaps',
             textbook: 'textbooks',
-            handout: 'exams',
+            materials: 'allFiles',
           };
           onNavigateQuickAccess(typeToQuickAccess[shortcut.target.appType]);
         }

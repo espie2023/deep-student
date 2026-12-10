@@ -141,7 +141,8 @@ describe('import_question_bank_stream (host.invoke)', () => {
             question_type: 'multiple_choice',
             options: [{ key: 'A', content: '1' }, { key: 'B', content: '2' }, { key: 'C', content: '3' }, { key: 'D', content: '4' }],
             answer: ['B', 'C', 'D'], answer_origin: 'source', explanation: null, structured_data: null,
-            difficulty: 'medium', tags: [], source_refs: [{ source_id: 's1', page: null }],
+            difficulty: 'medium', tags: ['学科: 数学', '年级：不确定', '知识点：有理数', '知识点: 有理数'],
+            source_refs: [{ source_id: 's1', page: null }],
             answer_source_refs: [{ source_id: 's1', page: null }], figures: [],
           },
           {
@@ -158,6 +159,7 @@ describe('import_question_bank_stream (host.invoke)', () => {
         { request: { content: b64('34. 多选\n35. 两问'), format: 'txt', name: '多选多问卷' } });
       const draft = response.draft_document as QuestionDocument;
       expect(draft.questions.map(q => q.answer)).toEqual(['BCD', '(1) 10\n(2) 20']);
+      expect(draft.questions[0]?.tags).toEqual(['学科：数学', '年级：待分类', '知识点：有理数']);
     } finally {
       await f.dispose();
     }
@@ -238,6 +240,19 @@ describe('import_question_bank_stream (host.invoke)', () => {
       await f.dispose();
     }
   });
+});
+
+it('classifies a manually entered stem through the host IPC', async () => {
+  const f = await fixture({
+    reply: async () => JSON.stringify({ tags: ['学科：数学', '年级: 七年级', '知识点：不确定'] }),
+  });
+  try {
+    await expect(f.host.invoke('qbank_ai_classify_question', { content: '解方程 2x+3=7' }))
+      .resolves.toEqual(['学科：数学', '年级：七年级', '知识点：待分类']);
+    expect(f.calls).toHaveLength(1);
+  } finally {
+    await f.dispose();
+  }
 });
 
 describe('import_question_bank (host.invoke)', () => {

@@ -30,6 +30,7 @@ const APP_ICON_SCOPE_RULES: Readonly<Record<string, readonly string[]>> = {
     'mistake:manage:own',
     'resource:manage:own',
   ],
+  'ai-questions': ['qbank:item:manage:own', 'resource:manage:own'],
 
   // Shared learning & AI workbench tools
   chat: ['ai:variant:generate', 'ai:quota:manage', 'resource:manage:own'],
@@ -55,6 +56,7 @@ const DISABLED_IN_MULTI_USER = new Set<string>([
 ]);
 
 export function isAppAllowedForPrincipal(typeId: string, principal: AuthPrincipal | null): boolean {
+  if (typeId === 'flashcards' || typeId === 'taskDashboard' || typeId === 'student-assignments') return false;
   if (!principal) return true;
   if (DISABLED_IN_MULTI_USER.has(typeId)) return false;
 
@@ -73,6 +75,5 @@ export function getRoleDockIconsForPrincipal(principal: AuthPrincipal | null): s
   if (isAppAllowedForPrincipal('campus-admin', principal)) icons.push('campus-admin');
   if (isAppAllowedForPrincipal('teacher-qbank', principal)) icons.push('teacher-qbank');
   if (isAppAllowedForPrincipal('student-assignments', principal)) icons.push('student-assignments');
-  if (isAppAllowedForPrincipal('handout-studio', principal)) icons.push('handout-studio');
   return icons;
 }

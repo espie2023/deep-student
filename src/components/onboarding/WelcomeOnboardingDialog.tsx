@@ -16,7 +16,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
-import { Books, ChatCircleText, Cards, CaretDown, Check, CheckCircle } from '@phosphor-icons/react';
+import { Books, ChatCircleText, Exam, CaretDown, Check, CheckCircle } from '@phosphor-icons/react';
 
 import { cn } from '@/utils/cn';
 import { DsButton } from '@/components/ui/DsButton';
@@ -190,14 +190,14 @@ interface WelcomeOnboardingDialogProps {
   preconfiguredAi?: boolean | { modelLabel?: string | null };
 }
 
-export type OnboardingStarterFocus = 'hub' | 'chat' | 'anki';
+export type OnboardingStarterFocus = 'hub' | 'chat' | 'qbank';
 const STARTER_FOCUS_KEY = 'onboarding_starter_focus';
 
 /**
  * 完成欢迎引导后真正打开/聚焦用户选中的工作台应用，避免落回空白桌面壁纸。
  * - chat: 打开/激活 Chat 窗口（focusInput）并展示底部起步提问胶囊
  * - hub: 打开/激活 Notes 资料与笔记工作区（经典壳回退 learning-hub）
- * - anki: 打开/激活 Flashcards 闪卡复习工作区（经典壳回退 flashcards）
+ * - qbank: 打开题库（经典壳回退到教学资料）
  */
 export function launchOnboardingStarterApp(focus: OnboardingStarterFocus): void {
   try {
@@ -238,13 +238,13 @@ export function launchOnboardingStarterApp(focus: OnboardingStarterFocus): void 
 
   if (workbenchBus.isEnabled()) {
     void workbenchBus.activate({
-      typeId: 'flashcards',
+      typeId: 'exam',
       instanceKey: '',
       action: 'open',
-      fallbackLaunch: { typeId: 'flashcards', reason: 'api' },
+      fallbackLaunch: { typeId: 'exam', reason: 'api' },
     });
   } else {
-    dispatchAppEvent(APP_EVENTS.NAVIGATE_TO_VIEW, { view: 'flashcards' });
+    dispatchAppEvent(APP_EVENTS.NAVIGATE_TO_VIEW, { view: 'learning-hub' });
   }
 }
 
@@ -286,7 +286,7 @@ export const WelcomeOnboardingDialog: React.FC<WelcomeOnboardingDialogProps> = (
   const [selectedFeature, setSelectedFeature] = useState<OnboardingStarterFocus>(() => {
     try {
       const saved = localStorage.getItem(STARTER_FOCUS_KEY);
-      if (saved === 'hub' || saved === 'chat' || saved === 'anki') return saved;
+      if (saved === 'hub' || saved === 'chat' || saved === 'qbank') return saved;
     } catch {
       // Ignore storage failures.
     }
@@ -440,13 +440,13 @@ export const WelcomeOnboardingDialog: React.FC<WelcomeOnboardingDialogProps> = (
       descEn: 'Ask AI questions grounded in your materials, solve problems, and capture notes.',
     },
     {
-      id: 'anki',
+      id: 'qbank',
       stepNumber: 3,
-      icon: <Cards size={18} weight="duotone" className="text-foreground/75" />,
-      titleZh: '3. 制作闪卡与复习',
-      titleEn: '3. Make flashcards & review',
-      descZh: '把重点与错题一键生成记忆闪卡，按遗忘规律自动安排复习。',
-      descEn: 'Turn key points and mistakes into flashcards with automatic spaced review.',
+      icon: <Exam size={18} weight="duotone" className="text-foreground/75" />,
+      titleZh: '3. 整理题库',
+      titleEn: '3. Organize question banks',
+      descZh: '导入试卷或录入题目，按学科、年级和知识点整理。',
+      descEn: 'Import exams or enter questions, then organize them by subject, grade, and topic.',
     },
   ];
 

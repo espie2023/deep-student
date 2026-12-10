@@ -18,17 +18,13 @@ import { AppIconImage } from '../../icons/appIcons';
 import { usePomodoroStore } from '@/features/pomodoro/stores/usePomodoroStore';
 import { contributeWorkbenchApp } from '../../core/appContributions';
 import type { ActivationContext } from '../../core/types';
-import { ankiTaskBadgeSource } from './ankiTaskSource';
-import { flashcardsDueBadgeSource } from './flashcardsDueSource';
 import { ANKI_HOST_PLUGIN, hostGatedApp } from './hostGatedApp';
 import { pomodoroBadgeSource, startPomodoroBadgeNotifier } from './pomodoroSource';
 import { handleTodoActivation } from './todoActivation';
 import {
-  createFlashcardsAgentManifest,
   createPomodoroAgentManifest,
   settingsAgentManifest,
   skillsAgentManifest,
-  taskDashboardAgentManifest,
   templatesAgentManifest,
   todoAgentManifest,
 } from './agentManifests';
@@ -252,34 +248,6 @@ export function registerSystemApps(): void {
     minSize: { w: 640, h: 460 },
     render: hostGatedApp(ANKI_HOST_PLUGIN, 'workbench:apps.templates', () => import('./TemplatesAppWindow')),
     agentManifest: templatesAgentManifest,
-  });
-
-  contributeWorkbenchApp({
-    typeId: 'taskDashboard',
-    nameKey: 'workbench:apps.taskDashboard',
-    icon: <AppIconImage typeId="taskDashboard" className="h-8 w-8" />,
-    instanceMode: 'single',
-    memoryWeight: 1,
-    defaultFrame: { w: 920, h: 660 },
-    minSize: { w: 600, h: 440 },
-    render: hostGatedApp(ANKI_HOST_PLUGIN, 'workbench:apps.taskDashboard', () => import('./TaskDashboardAppWindow')),
-    badgeSource: ankiTaskBadgeSource,
-    agentManifest: taskDashboardAgentManifest,
-  });
-
-  contributeWorkbenchApp({
-    typeId: 'flashcards',
-    nameKey: 'workbench:apps.flashcards',
-    icon: <AppIconImage typeId="flashcards" className="h-8 w-8" />,
-    instanceMode: 'single',
-    memoryWeight: 2,
-    defaultFrame: { w: 960, h: 680 },
-    minSize: { w: 560, h: 440 },
-    render: hostGatedApp(ANKI_HOST_PLUGIN, 'workbench:apps.flashcards', () => import('./FlashcardsAppWindow')),
-    badgeSource: flashcardsDueBadgeSource,
-    // R1-15：startReview → applyLaunchPayload
-    onActivation: handleFlashcardsActivation,
-    agentManifest: createFlashcardsAgentManifest(handleFlashcardsActivation),
   });
 
   // 音视频（资源库音视频的专用视角；与经典壳 'media' 视图同一个 MediaStudioApp）

@@ -292,6 +292,11 @@
     "clockLabel": "Clock and today's agenda",
     "agendaTitle": "Today's agenda"
   },
+  "aiQuestions": {
+    "destination": "Save questions to",
+    "choose": "Choose a question bank",
+    "create": "Create bank and generate"
+  },
   "apps": {
     "chat": {
       "name": "Chat",
@@ -318,6 +323,7 @@
     "note": "Note",
     "textbook": "Textbook",
     "exam": "Exam Set",
+    "aiQuestions": "AI Question Generation",
     "teacherQbank": "Teaching Management",
     "studentAssignments": "My Assignments",
     "campusAdmin": "Campus Admin",

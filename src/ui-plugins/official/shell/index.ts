@@ -2,10 +2,10 @@ import { createElement, lazy, Suspense, type ComponentType } from 'react';
 import { defineUiPlugin } from '@/ui-kernel/kernel';
 import type { ShellNavItem, ShellView, ShellViewProps } from '@/ui-kernel/contracts/shell';
 import {
-  StudyBlocksIcon, StudyBooksIcon, StudyCardsIcon, StudyChatIcon,
+  StudyBlocksIcon, StudyBooksIcon, StudyChatIcon,
   StudyMagicWandIcon, StudyMediaIcon, StudySettingsIcon, StudyTodoIcon,
 } from '@/components/icons/StudySidebarIcons';
-import { Database, ChalkboardTeacher, Notebook, ShieldCheck, BookOpenText } from '@phosphor-icons/react';
+import { Database, ChalkboardTeacher, ShieldCheck, BookOpenText } from '@phosphor-icons/react';
 
 const LazyAdminWorkbench = lazy(() =>
   import('@/features/workspace-auth/AdminWorkbench').then((m) => ({ default: m.AdminWorkbench })),
@@ -44,17 +44,15 @@ const views: ShellView[] = ([
   { id: 'handout-studio', contentKey: 'dashboardContent', titleKey: 'workbench:apps.handoutStudio', extraClass: 'overflow-hidden', component: HandoutStudioShellView },
   { id: 'dashboard', contentKey: 'dashboardContent', titleKey: 'common:navigation.dashboard', extraClass: 'overflow-hidden' },
   { id: 'settings', contentKey: 'settingsContent', titleKey: 'sidebar:navigation.settings', extraClass: 'overflow-hidden', shell: { sidebarKind: 'settings', sidebarOwnsBackNavigation: true, hideExpandedSidebarToggle: true, contentClass: 'settings-view' } },
-  { id: 'task-dashboard', contentKey: 'taskDashboardContent', titleKey: 'sidebar:navigation.flashcards', shell: { cardsHubTabs: true } },
   { id: 'skills-management', contentKey: 'skillsManagementContent', titleKey: 'sidebar:navigation.skills_management', shell: { toolbarSlot: 'skills-toolbar' } },
   { id: 'data-management', contentKey: 'dataManagementContent', titleKey: 'common:navigation.data_management' },
-  { id: 'template-management', contentKey: 'templateManagementContent', titleKey: 'sidebar:navigation.flashcards', shell: { cardsHubTabs: true } },
+  { id: 'template-management', contentKey: 'templateManagementContent', titleKey: 'workbench:apps.templates' },
   { id: 'ui-lab', contentKey: 'styleDebugContent', titleKey: 'sidebar:navigation.ui_lab', visible: ({ uiLabEnabled }) => uiLabEnabled },
   { id: 'learning-hub', contentKey: 'learningHubContent', titleKey: 'sidebar:navigation.learning_hub', shell: { sidebarKind: 'desktop-page', pageBackButton: true, toolbarSlot: 'learning-hub-toolbar' } },
   { id: 'media', contentKey: 'mediaStudioContent', titleKey: 'sidebar:navigation.media', shell: { toolbarSlot: 'media-toolbar' } },
   { id: 'sandbox-workbench', contentKey: 'sandboxWorkbenchContent', titleKey: 'common:navigation.sandbox_workbench' },
   { id: 'pdf-reader', contentKey: 'pdfReaderContent', titleKey: 'common:navigation.pdf_reader' },
   { id: 'todo', contentKey: 'todoContent', titleKey: 'sidebar:navigation.todo', shell: { sidebarKind: 'todo', sidebarOwnsBackNavigation: true, toolbarSlot: 'todo-toolbar' } },
-  { id: 'flashcards', contentKey: 'flashcardsContent', titleKey: 'sidebar:navigation.flashcards', shell: { cardsHubTabs: true } },
   { id: 'crepe-demo', contentKey: 'crepeDemoContent', titleKey: 'common:navigation.crepe_demo', visible: ({ dev }) => dev },
   { id: 'chat-v2-test', contentKey: 'chatV2TestContent', titleKey: 'common:navigation.chat_v2_test', visible: ({ dev }) => dev },
   { id: 'llm-playground', contentKey: 'llmPlaygroundContent', titleKey: 'common:navigation.llm_playground', visible: ({ dev }) => dev },
@@ -71,9 +69,6 @@ const nav: ShellNavItem[] = ([
   { id: 'teacher-qbank', viewId: 'teacher-qbank', labelKey: 'workbench:apps.teacherQbank', fallback: '教学管理', icon: ChalkboardTeacher,
     desktop: { placement: 'primary' },
     mobile: { placement: 'launcher', label: { key: 'workbench:apps.teacherQbank', fallback: '教学管理' }, ariaLabel: { key: 'workbench:apps.teacherQbank', fallback: '教学管理' } } },
-  { id: 'student-assignments', viewId: 'student-assignments', labelKey: 'workbench:apps.studentAssignments', fallback: '我的作业与错题', icon: Notebook,
-    desktop: { placement: 'primary' },
-    mobile: { placement: 'launcher', label: { key: 'workbench:apps.studentAssignments', fallback: '作业错题' }, ariaLabel: { key: 'workbench:apps.studentAssignments', fallback: '我的作业与错题' } } },
   { id: 'handout-studio', viewId: 'handout-studio', labelKey: 'workbench:apps.handoutStudio', fallback: '讲义管理', icon: BookOpenText,
     desktop: { placement: 'primary' },
     mobile: { placement: 'launcher', label: { key: 'workbench:apps.handoutStudio', fallback: '讲义' }, ariaLabel: { key: 'workbench:apps.handoutStudio', fallback: '讲义管理' } } },
@@ -88,8 +83,6 @@ const nav: ShellNavItem[] = ([
     desktop: { placement: 'primary' }, mobile: { placement: 'launcher', label: { key: 'sidebar:navigation.launcher.todo', fallback: '待办' }, ariaLabel: { key: 'sidebar:navigation.todo', fallback: '待办' } } },
   { id: 'skills-management', viewId: 'skills-management', labelKey: 'sidebar:navigation.skills_management', fallback: '技能管理', icon: StudyMagicWandIcon,
     desktop: { placement: 'primary' }, mobile: { placement: 'launcher', label: { key: 'sidebar:navigation.launcher.skills_management', fallback: '技能' }, ariaLabel: { key: 'sidebar:navigation.skills_management', fallback: '技能管理' } } },
-  { id: 'flashcards', viewId: 'flashcards', labelKey: 'sidebar:navigation.flashcards', fallback: '闪卡', icon: StudyCardsIcon,
-    desktop: { placement: 'primary' }, mobile: { placement: 'launcher', label: { key: 'sidebar:navigation.launcher.flashcards', fallback: '闪卡' }, ariaLabel: { key: 'sidebar:navigation.flashcards', fallback: '闪卡' } } },
   { id: 'ui-lab', viewId: 'ui-lab', labelKey: 'sidebar:navigation.ui_lab', icon: StudyBlocksIcon,
     visible: ({ uiLabEnabled }) => uiLabEnabled, desktop: { placement: 'primary' } },
   { id: 'data-management', viewId: 'data-management', labelKey: 'common:navigation.data_management', fallback: '数据管理', icon: Database,
@@ -106,10 +99,9 @@ function hostUnavailableView(hostId: string, titleKey: string, reason: string | 
   };
 }
 
-/** 卡片中心（任务面板、模板管理、闪卡）的视图与导航，与 Host 插件 `dstu.anki` 配对。 */
+/** 模板管理继续使用 Host 插件 `dstu.anki` 提供的模板服务。 */
 export const ANKI_HOST_PLUGIN = 'dstu.anki';
-const ankiViewIds = new Set(['task-dashboard', 'template-management', 'flashcards']);
-const ankiNavIds = new Set(['flashcards']);
+const ankiViewIds = new Set(['template-management']);
 
 const ankiHalf = defineUiPlugin({
   meta: { id: ANKI_HOST_PLUGIN, host: true },
@@ -121,7 +113,6 @@ const ankiHalf = defineUiPlugin({
       const value = degraded ? { ...view, component: hostUnavailableView(ANKI_HOST_PLUGIN, view.titleKey, reason) } : view;
       ctx.ui.contribute('views', { id: view.id, key: view.id, order: view.order, value });
     }
-    for (const item of nav) if (ankiNavIds.has(item.id)) ctx.ui.nav.register(item);
   },
 });
 
@@ -131,7 +122,7 @@ export default { ...defineUiPlugin({
   meta: { id: 'dstu.ui.shell' },
   async apply(ctx) {
     for (const view of views) if (!ankiViewIds.has(view.id)) ctx.ui.contribute('views', { id: view.id, key: view.id, order: view.order, value: view });
-    for (const item of nav) if (!ankiNavIds.has(item.id)) ctx.ui.nav.register(item);
+    for (const item of nav) ctx.ui.nav.register(item);
     await ctx.ui.pair(ankiHalf);
   },
 }), order };

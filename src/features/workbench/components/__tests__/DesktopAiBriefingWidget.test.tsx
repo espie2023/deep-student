@@ -80,11 +80,11 @@ describe('DesktopAiBriefingWidget', () => {
     reloadDesktopWidgetCollapse();
   });
 
-  it('shows the four counts in one row with the total in the header', () => {
+  it('shows the three counts in one row with the total in the header', () => {
     flashcardsDueState.count = 2;
     Object.assign(todayState, { cards: 2, mistakes: 4, notes: 1 });
     render(<DesktopAiBriefingWidget />);
-    expect(screen.getByTestId('wb-ai-briefing-tile-cards').textContent).toContain('2');
+    expect(screen.queryByTestId('wb-ai-briefing-tile-cards')).toBeNull();
     expect(screen.getByTestId('wb-ai-briefing-tile-mistakes').textContent).toContain('4');
     expect(screen.getByTestId('wb-ai-briefing-tile-notes').textContent).toContain('1');
     expect(screen.getByTestId('wb-ai-briefing-tile-todos').textContent).toContain('1');
@@ -97,9 +97,9 @@ describe('DesktopAiBriefingWidget', () => {
     const todos = screen.getByTestId('wb-ai-briefing-tile-todos');
     expect(todos.textContent).toContain('generativeUi:workbench.briefing.overdue_short');
     fireEvent.click(screen.getByTestId('wb-ai-briefing-tile-mistakes'));
-    fireEvent.click(screen.getByTestId('wb-ai-briefing-tile-cards'));
+    fireEvent.click(screen.getByTestId('wb-ai-briefing-tile-notes'));
     fireEvent.click(todos);
-    expect(openTodayReviewTarget.mock.calls).toEqual([['mistakes'], ['cards']]);
+    expect(openTodayReviewTarget.mock.calls).toEqual([['mistakes'], ['notes']]);
     expect(launch).toHaveBeenCalledWith({ typeId: 'todo', reason: 'api' });
   });
 
@@ -111,10 +111,11 @@ describe('DesktopAiBriefingWidget', () => {
     fireEvent.click(screen.getByRole('button', { name: '打开题目集' }));
     expect(openQbank).toHaveBeenCalled();
     expect(screen.getByTestId('wb-ai-briefing-summary').textContent).toBe('generativeUi:workbench.briefing.all_clear');
-    expect(screen.getByTestId('wb-ai-briefing-tile-cards').hasAttribute('data-empty')).toBe(true);
+    expect(screen.getByTestId('wb-ai-briefing-tile-mistakes').hasAttribute('data-empty')).toBe(true);
   });
 
   it('starts the review from the primary action when something is due', () => {
+    todayState.mistakes = 1;
     render(<DesktopAiBriefingWidget />);
     fireEvent.click(screen.getByRole('button', { name: '开始复习' }));
     expect(startReview).toHaveBeenCalled();
@@ -123,7 +124,7 @@ describe('DesktopAiBriefingWidget', () => {
   it('collapses to the header with the total and remembers it', () => {
     const view = render(<DesktopAiBriefingWidget />);
     fireEvent.click(screen.getByTestId('wb-ai-briefing-collapse'));
-    expect(screen.queryByTestId('wb-ai-briefing-tile-cards')).toBeNull();
+    expect(screen.queryByTestId('wb-ai-briefing-tile-mistakes')).toBeNull();
     expect(screen.queryByRole('button', { name: '开始复习' })).toBeNull();
     expect(screen.getByTestId('wb-ai-briefing-summary')).toBeTruthy();
     expect(screen.getByTestId('wb-ai-briefing-collapse').getAttribute('aria-expanded')).toBe('false');
@@ -131,8 +132,8 @@ describe('DesktopAiBriefingWidget', () => {
     view.unmount();
     reloadDesktopWidgetCollapse();
     render(<DesktopAiBriefingWidget />);
-    expect(screen.queryByTestId('wb-ai-briefing-tile-cards')).toBeNull();
+    expect(screen.queryByTestId('wb-ai-briefing-tile-mistakes')).toBeNull();
     fireEvent.click(screen.getByTestId('wb-ai-briefing-collapse'));
-    expect(screen.getByTestId('wb-ai-briefing-tile-cards')).toBeTruthy();
+    expect(screen.getByTestId('wb-ai-briefing-tile-mistakes')).toBeTruthy();
   });
 });

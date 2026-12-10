@@ -44,7 +44,6 @@ import { useDesktopHeader, useHasDesktopHeaderHost } from '@/components/layout/D
 import { DesktopHeaderSearch } from '@/components/layout/DesktopHeaderSearch';
 import { CardsHubDesktopNav } from '@/components/layout/CardsHubDesktopNav';
 import { TITLEBAR_CONTROL_CLASS, TITLEBAR_ICON_CONTROL_CLASS } from '@/components/layout/desktopTitlebarTokens';
-import { APP_EVENTS, dispatchAppEvent } from '@/events';
 import { getErrorMessage, formatErrorMessage, logError } from '@/utils/errorUtils';
 import { unifiedConfirm } from '@/utils/unifiedDialogs';
 import { templateService } from '@/services/templateService';
@@ -722,7 +721,7 @@ export const TemplateManagementApp: React.FC<TemplateManagementAppProps> = ({
         ? t('page_title_select')
         // 经典壳中本页是「闪卡」页面的「模板」分区：根状态顶栏显示页面名「闪卡」，
         // 分区由顶栏下方的分区条指示，不再重复「卡片模板管理」
-        : workbenchWindowId ? t('manager_title') : t('sidebar:navigation.flashcards', '闪卡'),
+        : workbenchWindowId ? t('manager_title') : t('manager_title'),
     showMenu: !isEditingMode && !selectingHeaderBack,
     showBackArrow: isEditingMode || selectingHeaderBack,
     onMenuClick: isEditingMode
@@ -800,33 +799,16 @@ export const TemplateManagementApp: React.FC<TemplateManagementAppProps> = ({
   ];
   const hasDesktopHeaderHost = useHasDesktopHeaderHost();
   const useClassicDesktopHeader = !isSmallScreen && !workbenchWindowId && hasDesktopHeaderHost;
-  const navigateToFlashcards = useCallback(() => {
-    dispatchAppEvent(APP_EVENTS.NAVIGATE_TO_VIEW, { view: 'flashcards' });
-  }, []);
 
   useDesktopHeader(
     'template-management',
     {
       breadcrumbs: isSelectingMode
         ? [
-            {
-              id: 'fc-root',
-              label: t('sidebar:navigation.flashcards', { defaultValue: '闪卡' }),
-              onClick: onCancel ?? navigateToFlashcards,
-            },
             { id: 'tm-select', label: t('page_title_select') },
           ]
         : isEditingMode
           ? [
-              {
-                id: 'fc-root',
-                label: t('sidebar:navigation.flashcards', { defaultValue: '闪卡' }),
-                onClick: () => {
-                  if (!confirmDiscardEditorChanges()) return;
-                  backToBrowse();
-                  navigateToFlashcards();
-                },
-              },
               {
                 id: 'tm-root',
                 label: t('sidebar:navigation.cards_hub.templates', { defaultValue: '模板' }),
@@ -838,14 +820,6 @@ export const TemplateManagementApp: React.FC<TemplateManagementAppProps> = ({
               },
             ]
           : [
-              {
-                id: 'fc-root',
-                label: t('sidebar:navigation.flashcards', { defaultValue: '闪卡' }),
-                onClick: () => {
-                  if (!confirmDiscardEditorChanges()) return;
-                  navigateToFlashcards();
-                },
-              },
               {
                 id: 'tm-root',
                 label: t('sidebar:navigation.cards_hub.templates', { defaultValue: '模板' }),
@@ -965,7 +939,6 @@ export const TemplateManagementApp: React.FC<TemplateManagementAppProps> = ({
       isImporting,
       onCancel,
       backToBrowse,
-      navigateToFlashcards,
       handleCancelEdit,
       handleEditorDiscard,
       handleEditorSubmit,

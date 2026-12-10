@@ -89,7 +89,7 @@
 /* 四项数据直接浮于液态玻璃之上，无套娃小框，仅用 Tahoe 式细竖线分隔 */
 .wb-ai-briefing-tiles {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 2px;
 }
 

@@ -712,6 +712,22 @@ export const QuestionInlineEditor: React.FC<QuestionInlineEditorProps> = ({
           editData.questionType === 'single_choice' ||
           editData.questionType === 'multiple_choice' ||
           editData.questionType === 'indefinite_choice';
+        const prefixes = ['学科', '年级', '知识点'];
+        const missing = prefixes.filter(field =>
+          !editData.tags.some(tag => tag.startsWith(`${field}：`) || tag.startsWith(`${field}:`)));
+        let suggested: string[] = [];
+        if (missing.length && editData.content.length <= 12_000) {
+          try {
+            const result = await invoke<unknown>('qbank_ai_classify_question', { content: editData.content });
+            if (Array.isArray(result)) suggested = result.filter((tag): tag is string => typeof tag === 'string');
+          } catch (error) {
+            console.warn('[QuestionInlineEditor] Automatic classification unavailable', error instanceof Error ? error.name : 'request failed');
+          }
+        }
+        const classification = missing.flatMap(field => {
+          const matches = suggested.filter(tag => tag.startsWith(`${field}：`));
+          return matches.length ? matches : [`${field}：待分类`];
+        });
         const params = {
           exam_id: examId,
           content: editData.content,
@@ -721,7 +737,7 @@ export const QuestionInlineEditor: React.FC<QuestionInlineEditorProps> = ({
           structured_data: structuredPayload,
           explanation: editData.explanation || null,
           difficulty: editData.difficulty || null,
-          tags: editData.tags.length > 0 ? editData.tags : null,
+          tags: [...editData.tags, ...classification],
           question_label: null,
           card_id: null,
           source_type: 'manual',
@@ -797,7 +813,7 @@ export const QuestionInlineEditor: React.FC<QuestionInlineEditorProps> = ({
             structured_data: structuredPayload,
             explanation: editData.explanation || null,
             difficulty: editData.difficulty || null,
-            tags: editData.tags.length > 0 ? editData.tags : null,
+            tags: editData.tags,
             user_note: editData.userNote || null,
             ...(shouldMarkReview ? { status: 'review' } : {}),
             images: editData.images.length > 0

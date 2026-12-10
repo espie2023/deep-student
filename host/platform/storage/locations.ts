@@ -37,6 +37,8 @@ const PLATFORM_SECURITY_ENTRIES: ReadonlySet<string> = new Set([
 /** 根目录条目是否属于需要迁移的旧版数据。 */
 export function isLegacyRootEntry(name: string): boolean {
   return !['slots', 'logs', 'recovery', '.purge_on_next_start'].includes(name)
+    // Web opens these shared databases before initializing the active study-data slot.
+    && !/^workspace_(auth|teaching)\.db(?:-wal|-shm|-journal)?$/u.test(name)
     && !PLATFORM_SECURITY_ENTRIES.has(name);
 }
 

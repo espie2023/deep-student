@@ -23,6 +23,7 @@ import {
   type ResourceIconProps,
 } from '../../icons';
 import type { DesktopShortcut, AppType } from '../../stores/desktopStore';
+import { IllustratedAiQuestionsIcon, IllustratedTeachingIcon } from '../../icons/IllustratedResourceIcons';
 import type { QuickAccessType } from '../../stores/finderStore';
 
 /** 应用类型对应的图标 */
@@ -34,6 +35,9 @@ export const APP_TYPE_ICONS: Record<AppType, React.FC<ResourceIconProps>> = {
   mindmap: IllustratedMindmapIcon,
   textbook: IllustratedTextbookIcon,
   handout: IllustratedTextbookIcon,
+  materials: IllustratedFolderIcon,
+  teaching: IllustratedTeachingIcon,
+  aiQuestions: IllustratedAiQuestionsIcon,
 };
 
 /** 快捷入口类型对应的图标 */

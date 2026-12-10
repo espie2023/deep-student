@@ -292,6 +292,11 @@
     "clockLabel": "时钟与今日日程",
     "agendaTitle": "今日日程"
   },
+  "aiQuestions": {
+    "destination": "出题结果保存到",
+    "choose": "选择题库",
+    "create": "新建题库并出题"
+  },
   "apps": {
     "chat": {
       "name": "对话",
@@ -317,7 +322,8 @@
     },
     "note": "笔记",
     "textbook": "教材",
-    "exam": "题目集",
+    "exam": "题库",
+    "aiQuestions": "AI 出题",
     "teacherQbank": "教学管理",
     "studentAssignments": "我的作业与反馈",
     "campusAdmin": "校区管理",
@@ -328,7 +334,7 @@
     "file": "文件",
     "filePreview": "文件预览",
     "mindmap": "思维导图",
-    "files": "资源库",
+    "files": "教学资料",
     "todo": "待办",
     "skills": "技能管理",
     "templates": "模板管理",

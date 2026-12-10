@@ -21,10 +21,10 @@ describe('workbench learning handlers — today review routing', () => {
     Object.assign(snapshot, { cards: 0, mistakes: 0, notes: 0 });
   });
 
-  it('starts the flashcards session when cards are due', async () => {
-    Object.assign(snapshot, { cards: 3, mistakes: 2 });
+  it('opens the question bank when only old flashcards are due', async () => {
+    Object.assign(snapshot, { cards: 3 });
     await handlers['start-review'].handler({} as never);
-    expect(activateDetailed).toHaveBeenCalledWith(expect.objectContaining({ typeId: 'flashcards', action: 'startReview' }));
+    expect(launch).toHaveBeenCalledWith({ typeId: 'exam', reason: 'api' });
     expect(openTodayReviewTarget).not.toHaveBeenCalled();
   });
 

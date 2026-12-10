@@ -16,18 +16,6 @@ function fallbackLabel(key: string, defaultValue: string): string {
   return typeof text === 'string' && text ? text : defaultValue;
 }
 
-const FLASHCARDS_DUE_ACTIVATE = {
-  typeId: 'flashcards',
-  instanceKey: '',
-  action: 'startReview',
-  payload: { screen: 'session', mode: 'due' } as const,
-  fallbackLaunch: {
-    typeId: 'flashcards',
-    reason: 'api' as const,
-    payload: { screen: 'session', mode: 'due' } as const,
-  },
-};
-
 export interface WorkbenchLearningHandlerLabels {
   startReview?: string;
   openQbank?: string;
@@ -52,11 +40,10 @@ export function createWorkbenchLearningHandlers(
       get label() { return labels.startReview ?? fallbackLabel('workbench.briefing.start_review', '开始复习'); },
       riskLevel: 'low',
       handler: async () => {
-        // 没有到期卡片、只有错题 / 笔记到期时，「开始复习」进对应复习而不是空的闪卡队列
         const today = getTodayLearningSnapshot();
-        if (today.cards === 0 && today.mistakes > 0) openTodayReviewTarget('mistakes');
-        else if (today.cards === 0 && today.notes > 0) openTodayReviewTarget('notes');
-        else await workbenchBus.activateDetailed(FLASHCARDS_DUE_ACTIVATE);
+        if (today.mistakes > 0) openTodayReviewTarget('mistakes');
+        else if (today.notes > 0) openTodayReviewTarget('notes');
+        else workbenchBus.launch({ typeId: 'exam', reason: 'api' });
       },
     },
     'review-mistakes': {
@@ -106,14 +93,6 @@ export function createWorkbenchLearningHandlers(
       riskLevel: 'low',
       handler: async () => {
         openTodayReviewTarget('notes');
-      },
-    },
-    'open-task-dashboard': {
-      id: 'open-task-dashboard',
-      get label() { return labels.openTaskDashboard ?? fallbackLabel('workbench.dashboard.open_task_dashboard', '打开制卡任务'); },
-      riskLevel: 'low',
-      handler: async () => {
-        workbenchBus.launch({ typeId: 'taskDashboard', reason: 'api' });
       },
     },
   };

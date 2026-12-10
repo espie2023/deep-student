@@ -30,7 +30,7 @@ vi.mock('../apps/files/desktopDragBridge', () => ({
 
 import { DesktopShortcutsLayer, openDesktopShortcut } from './DesktopShortcuts';
 
-function appShortcut(appType: 'exam' | 'mindmap'): DesktopShortcut {
+function appShortcut(appType: NonNullable<DesktopShortcut['target']['appType']>): DesktopShortcut {
   return {
     id: `app-${appType}`,
     name: appType,
@@ -63,6 +63,13 @@ describe('openDesktopShortcut learning apps', () => {
       typeId: 'notes',
       reason: 'shortcut',
     });
+  });
+
+  it.each([
+    ['materials', 'files'], ['teaching', 'teacher-qbank'], ['handout', 'handout-studio'], ['aiQuestions', 'ai-questions'],
+  ] as const)('opens %s in its dedicated app', (shortcut, app) => {
+    openDesktopShortcut(appShortcut(shortcut), (key) => key);
+    expect(mocks.launch).toHaveBeenCalledWith({ typeId: app, reason: 'shortcut' });
   });
 });
 

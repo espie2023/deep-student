@@ -23,7 +23,7 @@ const PRESET_LABELS = {
   },
   'resourceType.exam': {
     fallback: 'Exam Sets',
-    legacy: ['题目集', 'Exam Sets', 'Question Sets', 'Question Set'],
+    legacy: ['题目集', '题库', 'Exam Sets', 'Question Sets', 'Question Set'],
   },
   'resourceType.handout': {
     fallback: 'Handout Studio',
@@ -42,6 +42,9 @@ const PRESET_LABELS = {
     // zh-CN 曾为「知识导图」（ea02573b2 统一为「思维导图」）
     legacy: ['思维导图', '知识导图', '导图', 'Mind Maps', 'Mind Map'],
   },
+  'desktop.presets.materials': { fallback: 'Teaching Materials', legacy: [] },
+  'desktop.presets.teaching': { fallback: 'Teaching Management', legacy: [] },
+  'desktop.presets.aiQuestions': { fallback: 'AI Question Generation', legacy: [] },
   'desktop.presets.allNotes': {
     fallback: 'All Notes',
     legacy: ['全部笔记', 'All Notes'],

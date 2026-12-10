@@ -114,16 +114,16 @@ describe('S4-01 Onboarding starter app launch & explicit legal consent', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('welcome-feature-card-anki'));
+    fireEvent.click(screen.getByTestId('welcome-feature-card-qbank'));
     fireEvent.click(screen.getByTestId('byok-mock-complete'));
 
     expect(activateSpy).toHaveBeenCalledWith({
-      typeId: 'flashcards',
+      typeId: 'exam',
       instanceKey: '',
       action: 'open',
-      fallbackLaunch: { typeId: 'flashcards', reason: 'api' },
+      fallbackLaunch: { typeId: 'exam', reason: 'api' },
     });
-    expect(localStorage.getItem('onboarding_starter_focus')).toBe('anki');
+    expect(localStorage.getItem('onboarding_starter_focus')).toBe('qbank');
   });
 
   it('requires explicit consent checkbox in OnboardingLegalDialog, records version + ISO timestamp, and reflects agreed badge in onboarding screen', () => {

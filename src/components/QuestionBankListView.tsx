@@ -2083,7 +2083,15 @@ export const QuestionBankListView: React.FC<QuestionBankListViewProps> = ({
                       )}
                     >
                       <option value="all">{t('practice:questionBank.allTags', { defaultValue: '全部标签' })}</option>
-                      {presentTags.map((tag) => (
+                      {(['学科', '年级', '知识点'] as const).map(field => {
+                        const values = presentTags.filter(tag => tag.startsWith(`${field}：`) || tag.startsWith(`${field}:`));
+                        return values.length ? (
+                          <optgroup key={field} label={field}>
+                            {values.map(tag => <option key={tag} value={tag}>{tag.slice(field.length + 1).trim()}</option>)}
+                          </optgroup>
+                        ) : null;
+                      })}
+                      {presentTags.filter(tag => !/^(学科|年级|知识点)[:：]/u.test(tag)).map(tag => (
                         <option key={tag} value={tag}>{tag}</option>
                       ))}
                     </select>

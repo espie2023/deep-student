@@ -61,12 +61,12 @@ describe('WelcomeOnboardingDialog non-blocking Terms & Privacy footer (S4-01)', 
 
     // Capability cards are interactive and update selection state
     const hubCard = screen.getByTestId('welcome-feature-card-hub');
-    const ankiCard = screen.getByTestId('welcome-feature-card-anki');
+    const qbankCard = screen.getByTestId('welcome-feature-card-qbank');
     expect(hubCard).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(hubCard);
     expect(hubCard).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.click(ankiCard);
-    expect(ankiCard).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(qbankCard);
+    expect(qbankCard).toHaveAttribute('aria-pressed', 'true');
     expect(hubCard).toHaveAttribute('aria-pressed', 'false');
 
     // Open Privacy Policy viewer and close via 关闭 without calling onSkip

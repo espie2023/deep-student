@@ -28,6 +28,7 @@ import {
 import { splitPdfForOcr } from './pdf-ocr-split.ts';
 import type { QbankLogger } from './ports.ts';
 import { runQuestionJson, type QuestionJsonCompletion } from './question-authoring-llm.ts';
+import { completeClassificationTags } from './classification-tags.ts';
 import { QbankServiceError } from './question-service.ts';
 import {
   valueFromStr, toAppError, type DocumentAuthoring, type OcrBundleResult, type ProgressSink,
@@ -55,6 +56,7 @@ export const EXTRACTION_PROMPT = `你在抽取已有题目，不是自由命题�
 只抽取真正的试题（含练习题、测试题以及带有完整题干和解答过程的例题/典例）与附属于该试题本身的答案/解析；目录、前言、章节“知识储备”、知识点梳理、公式/定理推导、方法总结、解题技巧等非题目讲解内容一律跳过、不要导入，不得抽取为 questions，也不得建为 materials 或 groups。若某些页面全是非题目讲解内容，仍在 coverage 中标记为 processed，不要强行构造题目、材料或空题组。
 区分共享材料、题目、参考答案/解析区和非题目内容；文末答案不能成为练习题。例题的解答、思路或证明过程写入该题的 explanation、answer 与 figures（role 设为 "explanation"）。
 保留原题号、章节路径和小题顺序；分节重号不得仅凭数字合并。跨页题目保留所有来源页。
+为每道题的 tags 自动标注能够从原题及其上下文可靠判断的学科、年级和知识点，分别使用“学科：数学”“年级：七年级”“知识点：一元一次方程”的格式；一题可有多个知识点。不确定的分类不要猜测，省略该标签，题目仍正常输出。section_path 保留原文中的章节路径，不得编造教材版本或章节。
 只在来源归属明确时关联答案/解析，歧义进入unmatched_answers/issues。禁止自行解题补答案；有来源答案标记answer_origin="source"并提供answer_source_refs，没有答案用null和"missing"。
 materials 与 groups 仅用于真正必须共用一段背景短文、实验条件或公共图表才能作答的题组（如阅读理解、完形填空、材料分析题、共享题干多小问题）；普通独立题（即便同属一个章节或题型）必须设 group_id=null，严禁把章节知识讲解挂成共享材料，也严禁输出无子题的空题组。共享材料一次输出，每个子题分别作答，并确保 groups[].question_ids 与 questions[].group_id 严格一一对应。保留必要图表及选项图，不能用文字摘要代替图中条件。
 若参考答案或题目解析区中也包含几何图形、示意图或图表，同样必须写入对应题目的 figures 数组（role 设为 "explanation"）。
@@ -102,7 +104,7 @@ async function llmCall<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 /** `LLMManager::resolve_question_authoring_config`。 */
-export async function resolveAuthoringConfig(host: ImportRunnerHost, modelConfigId: string | null): Promise<ApiConfig> {
+export async function resolveAuthoringConfig(host: Pick<ImportRunnerHost, 'llm'>, modelConfigId: string | null): Promise<ApiConfig> {
   const config = modelConfigId === null
     ? await llmCall(() => host.llm.getModel2Config())
     : (await llmCall(() => host.llm.getApiConfigs())).find(item => item.id === modelConfigId);
@@ -567,6 +569,9 @@ export async function runDocument(
   decodeAndValidate(true);
   await attachFigures(host.figures, rawObject, bundle);
   const document = decodeAndValidate(false);
+  for (const question of document.questions) {
+    question.tags = completeClassificationTags(question.tags);
+  }
   const metadata: JsonObject = {
     sources: bundle.sources,
     pages: bundle.pages.map(page => ({

@@ -108,8 +108,7 @@ function viewComponent(kernel: UiKernel, id: string): ComponentType<ShellViewPro
 }
 
 const ankiRemoved = {
-  views: ['task-dashboard', 'template-management', 'flashcards'],
-  nav: ['flashcards'],
+  views: ['template-management'],
 };
 
 afterEach(() => {
@@ -138,7 +137,7 @@ describe('FE-A3 full stack: Host profile → v2 manifest/status → UiKernel rec
         { id: 'dstu.plugin-workshop', kind: 'plugin', hosts: ['dstu.plugin-workshop'], availability: 'available', active: true },
       ]);
       expect(await host.invoke('plugin:ui|manifest')).toEqual([]);
-      render(createElement(viewComponent(kernel, 'flashcards'), { content: 'cards page' }));
+      render(createElement(viewComponent(kernel, 'template-management'), { content: 'cards page' }));
       expect(screen.getByText('cards page')).toBeTruthy();
       await stop();
     } finally {
@@ -190,11 +189,10 @@ describe('FE-A3 full stack: Host profile → v2 manifest/status → UiKernel rec
       expect(after).toEqual(golden());
       expect(kernel.pairing().find((p) => p.id === 'dstu.anki')).toMatchObject({ id: 'dstu.anki', availability: 'degraded', active: true });
 
-      render(createElement(viewComponent(kernel, 'flashcards'), { content: 'cards page' }));
+      render(createElement(viewComponent(kernel, 'template-management'), { content: 'cards page' }));
       expect(await screen.findByText('SERVICE_MISSING: missing service "paths", missing service "storage"')).toBeTruthy();
       expect(screen.queryByText('cards page')).toBeNull();
-      // 标题是该视图的 titleKey（`sidebar:navigation.flashcards`，测试 i18n 解析为中文）。
-      expect(screen.getByRole('heading', { name: '闪卡' })).toBeTruthy();
+      expect(screen.getByRole('heading', { name: '模板管理' })).toBeTruthy();
       expect(useSystemStatusStore.getState().componentHealth).toEqual([
         { component: 'host:dstu.anki', status: 'degraded', reason: 'SERVICE_MISSING: missing service "paths", missing service "storage"', dependency: null },
       ]);
