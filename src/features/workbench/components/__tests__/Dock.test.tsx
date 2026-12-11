@@ -12,6 +12,7 @@ import type { AppDefinition, AppWindowProps } from '../../core/types';
 import { appRegistry } from '../../core/appRegistry';
 import { notifyAppBadgeChanged } from '../../core/badgeBus';
 import { useWindowStore } from '../../core/windowStore';
+import { useWorkbenchAppConfigStore } from '../../core/workbenchAppConfigStore';
 import { workbenchBus } from '../../core/workbenchBus';
 import { Dock } from '../Dock';
 import { getDockPinned, setDockPinned } from '../DockPinnedStore';
@@ -75,6 +76,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   resetStore();
+  useWorkbenchAppConfigStore.setState({ hiddenAppIds: [] });
   setDockPinned([]);
   closeAppsPanel();
   resetDockMagnificationForTests();

@@ -1,4 +1,5 @@
 // RUST-FIX(RF-P5-workshop-assembly): root composition preserves the paired workshop UI caller.
+import './appManagementSettings';
 import { workshopContributions } from '@/ui-plugins/official/plugin-workshop/api';
 import { HostWorkshopAdapter, createWorkshopIntegration, describeWorkshopError, type WorkshopFilesPort, type WorkshopItem, type WorkshopPlace, type WorkshopRemote } from '@/features/plugin-workshop';
 

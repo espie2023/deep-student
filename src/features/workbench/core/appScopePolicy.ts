@@ -5,6 +5,7 @@
  * allowing admins to flexibly show/hide feature icons per role via Scope configuration.
  */
 import type { AuthPrincipal } from '@/features/workspace-auth/api';
+import { PROTECTED_APP_IDS, useWorkbenchAppConfigStore } from './workbenchAppConfigStore';
 
 /**
  * App typeId -> ANY of these scopes grants visibility to the app icon.
@@ -44,6 +45,7 @@ const APP_ICON_SCOPE_RULES: Readonly<Record<string, readonly string[]>> = {
   flashcards: ['resource:manage:own', 'mistake:manage:own'],
   todo: ['resource:manage:own', 'assignment:take:assigned', 'assignment:manage:own'],
   pomodoro: ['resource:manage:own', 'assignment:take:assigned'],
+  aiDashboard: ['resource:manage:own', 'mistake:manage:own', 'qbank:item:manage:own'],
   'ai-dashboard': ['resource:manage:own', 'mistake:manage:own', 'qbank:item:manage:own'],
   settings: [],
 };
@@ -51,12 +53,16 @@ const APP_ICON_SCOPE_RULES: Readonly<Record<string, readonly string[]>> = {
 /** Single-user desktop-only apps hidden in multi-user Web server mode. */
 const DISABLED_IN_MULTI_USER = new Set<string>([
   'browser',
-  'plugin-workshop',
   'agent-mesh',
 ]);
 
-export function isAppAllowedForPrincipal(typeId: string, principal: AuthPrincipal | null): boolean {
-  if (typeId === 'flashcards' || typeId === 'taskDashboard' || typeId === 'student-assignments') return false;
+export function isAppAllowedForPrincipal(
+  typeId: string,
+  principal: AuthPrincipal | null,
+  hiddenAppIds?: readonly string[],
+): boolean {
+  const hidden = hiddenAppIds ?? useWorkbenchAppConfigStore.getState().hiddenAppIds;
+  if (!PROTECTED_APP_IDS.has(typeId) && hidden.includes(typeId)) return false;
   if (!principal) return true;
   if (DISABLED_IN_MULTI_USER.has(typeId)) return false;
 
@@ -69,11 +75,14 @@ export function isAppAllowedForPrincipal(typeId: string, principal: AuthPrincipa
 /**
  * Role-specific icon IDs that should appear prominently on the Dock for the current principal.
  */
-export function getRoleDockIconsForPrincipal(principal: AuthPrincipal | null): string[] {
+export function getRoleDockIconsForPrincipal(
+  principal: AuthPrincipal | null,
+  hiddenAppIds?: readonly string[],
+): string[] {
   if (!principal) return [];
   const icons: string[] = [];
-  if (isAppAllowedForPrincipal('campus-admin', principal)) icons.push('campus-admin');
-  if (isAppAllowedForPrincipal('teacher-qbank', principal)) icons.push('teacher-qbank');
-  if (isAppAllowedForPrincipal('student-assignments', principal)) icons.push('student-assignments');
+  if (isAppAllowedForPrincipal('campus-admin', principal, hiddenAppIds)) icons.push('campus-admin');
+  if (isAppAllowedForPrincipal('teacher-qbank', principal, hiddenAppIds)) icons.push('teacher-qbank');
+  if (isAppAllowedForPrincipal('student-assignments', principal, hiddenAppIds)) icons.push('student-assignments');
   return icons;
 }

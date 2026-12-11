@@ -396,4 +396,26 @@ describe('子应用 Portal 进标题栏槽位时的拖拽与双击冒泡', () =>
     expect(onMovePointerDown).toHaveBeenCalledTimes(1);
     expect(onZoom).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps .wb-tilemenu positioning immune to .wb-glass cascade order in production builds', () => {
+    const workbenchCss = readFileSync(
+      resolve(__dirname, '../../styles/workbench.css'),
+      'utf8',
+    );
+    const indexTs = readFileSync(resolve(__dirname, '../../index.ts'), 'utf8');
+
+    // .wb-glass / .wb-glass-highlight / .wb-glass-rim 的默认 position: relative 必须走零特异性 :where()
+    expect(workbenchCss).toMatch(
+      /:where\(\.wb-glass,\s*\.wb-glass-highlight,\s*\.wb-glass-rim\)\s*\{\s*position:\s*relative;\s*\}/,
+    );
+    expect(workbenchCss).not.toMatch(/\.wb-glass\s*\{[^}]*\bposition:\s*relative\b/);
+    expect(workbenchCss).not.toMatch(/\.wb-glass-highlight\s*\{[^}]*\bposition:\s*relative\b/);
+    expect(workbenchCss).not.toMatch(/\.wb-glass-rim\s*\{[^}]*\bposition:\s*relative\b/);
+
+    // barrel 入口先导入 workbench.css，保证生产打包时契约基础样式位于组件样式之前
+    const cssImportIdx = indexTs.indexOf("import './styles/workbench.css';");
+    const tileMenuExportIdx = indexTs.indexOf('./components/TileMenuPopover');
+    expect(cssImportIdx).toBeGreaterThanOrEqual(0);
+    expect(tileMenuExportIdx).toBeGreaterThan(cssImportIdx);
+  });
 });

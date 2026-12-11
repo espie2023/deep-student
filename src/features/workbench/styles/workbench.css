@@ -36,8 +36,13 @@
  * 玻璃基础材质（统一 Tahoe Liquid Glass：清透真 backdrop-filter + 0.5px 菲涅尔细边）
  * ========================================================================== */
 
-.wb-glass {
+/* 零特异性定位兜底：确保 ::before / ::after 伪元素有定位包含块，同时不与组件自身的
+ * position: absolute / fixed（如 .wb-tilemenu / .wb-expose-label 等）产生打包顺序竞争。 */
+:where(.wb-glass, .wb-glass-highlight, .wb-glass-rim) {
   position: relative;
+}
+
+.wb-glass {
   background-color: var(--wb-glass-liquid-bg, var(--wb-glass-bg));
   background-image: var(--wb-glass-sheen);
   backdrop-filter: var(--wb-glass-liquid-blur, var(--wb-glass-blur));
@@ -85,10 +90,6 @@ html[data-wb-material='minimal'] .wb-glass {
 }
 
 /* 顶缘微弱 specular 高光（.wb-glass 已自带 360° 菲涅尔细边，仅非 .wb-glass 元素启用） */
-.wb-glass-highlight {
-  position: relative;
-}
-
 .wb-glass-highlight:not(.wb-glass)::after {
   content: '';
   position: absolute;
@@ -113,10 +114,6 @@ html[data-wb-material='minimal'] .wb-glass {
  * ---------------------------------------------------------------------------
  * 普通屏 0.75px，Retina 屏 0.5px（1 物理像素），左上/右下圆角弧面受光，中段直边淡入背景。
  */
-.wb-glass-rim {
-  position: relative;
-}
-
 .wb-glass::before,
 .wb-glass-rim::before {
   content: '';

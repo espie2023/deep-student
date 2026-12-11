@@ -18,6 +18,7 @@ import type {
   RoleAssignmentSummary,
   RoleRecord,
   RoleScopeType,
+  SchoolAppSettingsRecord,
   SchoolRecord,
   ScopeDefinition,
   SubjectRecord,
@@ -43,6 +44,39 @@ export function hashSessionToken(token: string): string {
 
 export function generateSessionToken(): string {
   return randomBytes(32).toString('base64url');
+}
+
+export const DEFAULT_SCHOOL_HIDDEN_APP_IDS: readonly string[] = [
+  'flashcards',
+  'taskDashboard',
+  'pluginWorkshop',
+  'templates',
+  'essay',
+  'aiDashboard',
+  'todo',
+  'student-assignments',
+];
+
+export const DEFAULT_SCHOOL_DESKTOP_ICON_APP_IDS: readonly string[] = [
+  'handout-studio',
+  'exam',
+  'files',
+];
+
+const PROTECTED_APP_IDS = new Set(['settings']);
+
+function sanitizeAppIdList(values: readonly unknown[], excludeProtected = false): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of values) {
+    if (typeof item !== 'string') continue;
+    const id = item.trim();
+    if (!id || seen.has(id)) continue;
+    if (excludeProtected && PROTECTED_APP_IDS.has(id)) continue;
+    seen.add(id);
+    result.push(id);
+  }
+  return result;
 }
 
 export class WorkspaceAuthStore {
@@ -1121,6 +1155,92 @@ export class WorkspaceAuthStore {
         dailyTokens: usage.dailyTokens + estimatedTokens,
         monthlyTokens: usage.monthlyTokens + estimatedTokens,
       },
+    };
+  }
+
+  // ------------------------------------------------------------------ School App Settings
+
+  getSchoolAppSettings(schoolId = DEFAULT_SCHOOL_ID): SchoolAppSettingsRecord {
+    const row = this.db
+      .prepare(
+        `SELECT school_id, hidden_app_ids_json, default_desktop_app_ids_json, updated_by, updated_at
+         FROM school_app_settings WHERE school_id = ?`,
+      )
+      .get(schoolId) as
+      | {
+          school_id: string;
+          hidden_app_ids_json: string;
+          default_desktop_app_ids_json: string;
+          updated_by: string | null;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (!row) {
+      return {
+        schoolId,
+        hiddenAppIds: [...DEFAULT_SCHOOL_HIDDEN_APP_IDS],
+        defaultDesktopAppIds: [...DEFAULT_SCHOOL_DESKTOP_ICON_APP_IDS],
+        updatedBy: null,
+        updatedAt: null,
+      };
+    }
+
+    let hiddenAppIds: string[] = [...DEFAULT_SCHOOL_HIDDEN_APP_IDS];
+    let defaultDesktopAppIds: string[] = [...DEFAULT_SCHOOL_DESKTOP_ICON_APP_IDS];
+    try {
+      const parsed = JSON.parse(row.hidden_app_ids_json) as unknown;
+      if (Array.isArray(parsed)) hiddenAppIds = sanitizeAppIdList(parsed, true);
+    } catch {
+      // keep defaults
+    }
+    try {
+      const parsed = JSON.parse(row.default_desktop_app_ids_json) as unknown;
+      if (Array.isArray(parsed)) defaultDesktopAppIds = sanitizeAppIdList(parsed, false);
+    } catch {
+      // keep defaults
+    }
+
+    return {
+      schoolId: row.school_id,
+      hiddenAppIds,
+      defaultDesktopAppIds,
+      updatedBy: row.updated_by,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  setSchoolAppSettings(
+    schoolId: string,
+    input: { hiddenAppIds: readonly string[]; defaultDesktopAppIds: readonly string[] },
+    actorId: string | null = null,
+  ): SchoolAppSettingsRecord {
+    const hiddenAppIds = sanitizeAppIdList(input.hiddenAppIds, true);
+    const defaultDesktopAppIds = sanitizeAppIdList(input.defaultDesktopAppIds, false);
+    const updatedAt = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO school_app_settings (school_id, hidden_app_ids_json, default_desktop_app_ids_json, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(school_id) DO UPDATE SET
+           hidden_app_ids_json = excluded.hidden_app_ids_json,
+           default_desktop_app_ids_json = excluded.default_desktop_app_ids_json,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        schoolId,
+        JSON.stringify(hiddenAppIds),
+        JSON.stringify(defaultDesktopAppIds),
+        actorId,
+        updatedAt,
+      );
+    return {
+      schoolId,
+      hiddenAppIds,
+      defaultDesktopAppIds,
+      updatedBy: actorId,
+      updatedAt,
     };
   }
 

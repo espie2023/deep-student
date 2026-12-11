@@ -16,6 +16,7 @@ describe('desktop learning app shortcuts', () => {
   beforeEach(() => {
     useDesktopStore.setState({
       shortcuts: [],
+      appliedDefaultAppIds: [],
       desktopRoot: { folderId: null, folderName: null, folderPath: null },
     });
   });
@@ -49,24 +50,54 @@ describe('desktop learning app shortcuts', () => {
     expect(migrated.name).toBe(getPresetAppShortcuts()[0].name);
   });
 
-  it('initializes the desktop with the teacher tools and existing learning apps', () => {
+  it('initializes the desktop with the default desktop icon apps (handout, exam, files)', () => {
     useDesktopStore.getState().initDefaultShortcuts();
 
     const shortcuts = useDesktopStore.getState().shortcuts;
-    expect(shortcuts.map(shortcut => shortcut.target.appType)).toEqual([
-      'exam', 'materials', 'handout', 'aiQuestions', 'teaching', 'note', 'essay', 'translation', 'mindmap',
+    expect(shortcuts.map((shortcut) => shortcut.target.appType)).toEqual([
+      'handout',
+      'exam',
+      'materials',
     ]);
-    expect(shortcuts.some((shortcut) => shortcut.target.appType === 'handout')).toBe(true);
+    expect(useDesktopStore.getState().appliedDefaultAppIds).toEqual([
+      'handout-studio',
+      'exam',
+      'files',
+    ]);
     expect(shortcuts.every((shortcut) => shortcut.target.action === 'list')).toBe(true);
   });
 
-  it('adds teacher tools to existing desktops without duplicates', () => {
+  it('syncs admin default desktop icon additions and removals while preserving user shortcuts', () => {
+    useDesktopStore.getState().initDefaultShortcuts();
+    useDesktopStore.getState().addResourceShortcut('note_1', '期中复习笔记', 'note');
+
+    // Admin adds `chat` and removes `files`
+    useDesktopStore.getState().syncAdminDefaultDesktopApps(
+      ['handout-studio', 'exam', 'chat'],
+      (id) => (id === 'chat' ? 'AI 对话' : id),
+    );
+
+    const shortcuts = useDesktopStore.getState().shortcuts;
+    expect(shortcuts.some((s) => s.target.appType === 'materials')).toBe(false);
+    expect(shortcuts.some((s) => s.target.appType === 'handout')).toBe(true);
+    expect(shortcuts.some((s) => s.target.appType === 'exam')).toBe(true);
+    expect(shortcuts.some((s) => s.target.workbenchAppId === 'chat' && s.name === 'AI 对话')).toBe(true);
+    expect(shortcuts.some((s) => s.type === 'resource' && s.target.resourceId === 'note_1')).toBe(true);
+
+    // Admin disables `chat` again -> icon is removed
+    useDesktopStore.getState().syncAdminDefaultDesktopApps(['handout-studio', 'exam']);
+    expect(useDesktopStore.getState().shortcuts.some((s) => s.target.workbenchAppId === 'chat')).toBe(false);
+  });
+
+  it('records existing app shortcuts as appliedDefaultAppIds when migrating from v3 to v4', () => {
     useDesktopStore.getState().addFromPreset(0);
     const previous = { shortcuts: useDesktopStore.getState().shortcuts };
-    const migrated = migrateDesktopPersistedState(previous) as { shortcuts: DesktopShortcut[] };
-    expect(migrated.shortcuts.map((shortcut) => shortcut.target.appType)).toEqual(['note', 'handout', 'materials', 'teaching', 'aiQuestions']);
-    const migratedAgain = migrateDesktopPersistedState(migrated) as { shortcuts: DesktopShortcut[] };
-    expect(migratedAgain.shortcuts).toHaveLength(5);
+    const migrated = migrateDesktopPersistedState(previous, 3) as {
+      shortcuts: DesktopShortcut[];
+      appliedDefaultAppIds: string[];
+    };
+    expect(migrated.shortcuts.map((shortcut) => shortcut.target.appType)).toEqual(['note']);
+    expect(migrated.appliedDefaultAppIds).toEqual(['notes']);
   });
 });
 
@@ -141,10 +172,6 @@ describe('desktop preset shortcut labels follow the UI language', () => {
       'Mind Maps',
       'Favorites',
       '笔记',
-      'Handout Studio',
-      'Teaching Materials',
-      'Teaching Management',
-      'AI Question Generation',
     ]);
   });
 

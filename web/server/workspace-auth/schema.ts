@@ -175,6 +175,14 @@ CREATE TABLE IF NOT EXISTS llm_usage (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_llm_usage_user_created ON llm_usage(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS school_app_settings (
+  school_id TEXT PRIMARY KEY REFERENCES schools(id) ON DELETE CASCADE,
+  hidden_app_ids_json TEXT NOT NULL DEFAULT '[]',
+  default_desktop_app_ids_json TEXT NOT NULL DEFAULT '[]',
+  updated_by TEXT,
+  updated_at TEXT NOT NULL
+);
 `;
 
 export function initializeWorkspaceAuthSchema(db: Database.Database): void {

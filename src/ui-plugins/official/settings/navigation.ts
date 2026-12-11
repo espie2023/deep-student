@@ -17,6 +17,7 @@ const ADMIN_ONLY_SETTINGS_SECTIONS = new Set([
   'statistics',
   'automation',
   'document-processing',
+  'app-management',
 ]);
 
 /** Derive the legacy navigation shapes from slot entries; no section list lives here. */
@@ -24,7 +25,9 @@ export function settingsNavigation(slotEntries: readonly SlotEntry<SettingsSecti
   const { principal, activeMode } = useWorkspaceAuthStore.getState();
   const canManageLlmAndSystem =
     !principal ||
-    ((principal.scopes.includes('ai:quota:manage') || principal.scopes.includes('admin:user:manage')) &&
+    ((principal.scopes.includes('ai:quota:manage') ||
+      principal.scopes.includes('admin:user:manage') ||
+      principal.scopes.includes('admin:org:manage')) &&
       activeMode !== 'teacher' &&
       activeMode !== 'student');
 

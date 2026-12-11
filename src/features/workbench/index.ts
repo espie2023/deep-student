@@ -3,8 +3,17 @@
  *
  * 外部业务模块只允许从这里 import；不得深入 workbench 内部路径。
  */
+// 保证契约基础样式在生产分包中先于所有组件样式输出，与开发环境加载顺序一致。
+import './styles/workbench.css';
 export * from './core/types';
 export { appRegistry } from './core/appRegistry';
+export {
+  useWorkbenchAppConfigStore,
+  DEFAULT_HIDDEN_APP_IDS,
+  DEFAULT_DESKTOP_ICON_APP_IDS,
+  PROTECTED_APP_IDS,
+  WORKBENCH_APP_CONFIG_STORAGE_KEY,
+} from './core/workbenchAppConfigStore';
 export { workbenchBus } from './core/workbenchBus';
 export { useWindowStore } from './core/windowStore';
 export { useWindowLifecycle, recomputeLifecycles } from './core/scheduler';

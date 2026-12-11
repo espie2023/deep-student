@@ -117,6 +117,14 @@ export interface AuditLogItem {
   createdAt: string;
 }
 
+export interface WorkspaceAppSettingsItem {
+  schoolId: string;
+  hiddenAppIds: string[];
+  defaultDesktopAppIds: string[];
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+
 export interface UserLlmQuotaItem {
   userId: string;
   dailyTokenLimit: number | null;
@@ -261,5 +269,14 @@ export const workspaceAuthApi = {
     requestJson<{ quota: UserLlmQuotaItem }>(`/api/admin/quotas/${encodeURIComponent(userId)}`, {
       method: 'PUT',
       body: JSON.stringify(quota),
+    }),
+
+  // App Settings (School-wide app visibility & default desktop icons)
+  getAppSettings: () =>
+    requestJson<{ settings: WorkspaceAppSettingsItem }>('/api/auth/app-settings'),
+  updateAppSettings: (input: { hiddenAppIds: string[]; defaultDesktopAppIds: string[] }) =>
+    requestJson<{ settings: WorkspaceAppSettingsItem }>('/api/admin/app-settings', {
+      method: 'PUT',
+      body: JSON.stringify(input),
     }),
 };

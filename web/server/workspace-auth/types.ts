@@ -169,6 +169,14 @@ export interface UserLlmQuotaRecord {
   readonly updatedAt: string;
 }
 
+export interface SchoolAppSettingsRecord {
+  readonly schoolId: string;
+  readonly hiddenAppIds: readonly string[];
+  readonly defaultDesktopAppIds: readonly string[];
+  readonly updatedBy: string | null;
+  readonly updatedAt: string | null;
+}
+
 export interface CreateUserInput {
   readonly schoolId: string;
   readonly username: string;

@@ -25,6 +25,7 @@ import { useImeSafeControlledValue } from '@/components/ui/shad/useImeSafeContro
 import { cn } from '../../../lib/utils';
 import { appRegistry } from '../core/appRegistry';
 import { isAppAllowedForPrincipal } from '../core/appScopePolicy';
+import { useWorkbenchAppConfigStore } from '../core/workbenchAppConfigStore';
 import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
 import { useWindowStore } from '../core/windowStore';
 import { workbenchBus } from '../core/workbenchBus';
@@ -227,16 +228,17 @@ const AppsPanelComponent: React.FC<AppsPanelProps> = ({ className }) => {
   }, [open, rendered]);
 
   const principal = useWorkspaceAuthStore((s) => s.principal);
+  const hiddenAppIds = useWorkbenchAppConfigStore((s) => s.hiddenAppIds);
 
   const launchableApps = useMemo(() => {
     void registryVersion;
     return appRegistry.list().filter((app) => {
       if (app.showInLauncher === false) return false;
       if (app.typeId === BROWSER_APP_TYPE_ID && !browserLaunchable) return false;
-      if (!isAppAllowedForPrincipal(app.typeId, principal)) return false;
+      if (!isAppAllowedForPrincipal(app.typeId, principal, hiddenAppIds)) return false;
       return true;
     });
-  }, [registryVersion, browserLaunchable, principal]);
+  }, [registryVersion, browserLaunchable, principal, hiddenAppIds]);
 
   const companionApps = useMemo(() => {
     void registryVersion;
@@ -244,9 +246,9 @@ const AppsPanelComponent: React.FC<AppsPanelProps> = ({ className }) => {
       (app) =>
         app.showInLauncher === false &&
         STANDALONE_COMPANION_APP_TYPE_IDS.has(app.typeId) &&
-        isAppAllowedForPrincipal(app.typeId, principal),
+        isAppAllowedForPrincipal(app.typeId, principal, hiddenAppIds),
     );
-  }, [registryVersion, principal]);
+  }, [registryVersion, principal, hiddenAppIds]);
 
   const searchableApps = useMemo(
     () => (companionApps.length > 0 ? [...launchableApps, ...companionApps] : launchableApps),

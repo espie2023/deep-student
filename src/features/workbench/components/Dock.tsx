@@ -22,6 +22,7 @@ import { useEventRegistry } from '@/hooks/useEventRegistry';
 import { cn } from '../../../lib/utils';
 import { appRegistry } from '../core/appRegistry';
 import { getRoleDockIconsForPrincipal, isAppAllowedForPrincipal } from '../core/appScopePolicy';
+import { useWorkbenchAppConfigStore } from '../core/workbenchAppConfigStore';
 import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
 import { useWindowStore } from '../core/windowStore';
 import { getSortedWindows } from '../core/windowListCache';
@@ -310,12 +311,13 @@ function DockImpl({
     (isCompactViewport && (hasOpenWindow || compactCollapsedPersisted));
   const rawPinned = useDockPinned();
   const principal = useWorkspaceAuthStore((s) => s.principal);
+  const hiddenAppIds = useWorkbenchAppConfigStore((s) => s.hiddenAppIds);
   const [registryVersion, setRegistryVersion] = React.useState(0);
   React.useEffect(() => appRegistry.subscribe(() => setRegistryVersion((v) => v + 1)), []);
   const pinned = React.useMemo(() => {
     void registryVersion;
-    const filtered = rawPinned.filter((id) => id !== 'handout-studio' && isAppAllowedForPrincipal(id, principal));
-    const roleIcons = getRoleDockIconsForPrincipal(principal);
+    const filtered = rawPinned.filter((id) => id !== 'handout-studio' && isAppAllowedForPrincipal(id, principal, hiddenAppIds));
+    const roleIcons = getRoleDockIconsForPrincipal(principal, hiddenAppIds);
     const merged = [...filtered];
     for (const iconId of roleIcons) {
       if (!merged.includes(iconId) && appRegistry.get(iconId)) {
@@ -325,7 +327,7 @@ function DockImpl({
       }
     }
     return merged;
-  }, [rawPinned, principal, registryVersion]);
+  }, [rawPinned, principal, hiddenAppIds, registryVersion]);
   const tier = useMaterialTier();
   const {
     effectiveEnabled: magEnabled,
@@ -394,7 +396,7 @@ function DockImpl({
   );
 
   const runningExtra = runningTypeIds.filter((id) =>
-    id !== 'handout-studio' && isAppAllowedForPrincipal(id, principal) && !pinned.includes(id));
+    id !== 'handout-studio' && isAppAllowedForPrincipal(id, principal, hiddenAppIds) && !pinned.includes(id));
   const appOrderedIds = [...pinned, ...runningExtra];
   const minimizedSlotIds = [
     ...visibleMinimized.map((w) => getMinimizedDockItemKey(w.id)),

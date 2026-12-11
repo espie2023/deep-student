@@ -75,6 +75,8 @@ export interface DesktopShortcut {
     appType?: AppType;
     /** 应用动作（type=app 时使用） */
     action?: AppAction;
+    /** 工作台应用 typeId（type=app 时用于任意工作台应用的桌面图标） */
+    workbenchAppId?: string;
     /** 资源 ID（type=resource 时使用） */
     resourceId?: string;
     /** 资源类型（type=resource 时使用） */
@@ -105,6 +107,47 @@ interface PresetDefinition {
   presetKey: DesktopPresetKey;
   type: ShortcutType;
   target: DesktopShortcut['target'];
+}
+
+/** 默认配置为添加默认桌面图标的工作台应用 typeId（讲义管理、题目集、资源库） */
+export const DEFAULT_DESKTOP_WORKBENCH_APP_IDS: readonly string[] = [
+  'handout-studio',
+  'exam',
+  'files',
+];
+
+/** 工作台应用 typeId → 预设索引（复用已有的精美插画图标与多语言 presetKey） */
+export const WORKBENCH_APP_TO_PRESET_INDEX: Readonly<Record<string, number>> = {
+  notes: 0,
+  exam: 1,
+  essay: 2,
+  translation: 3,
+  'handout-studio': 12,
+  files: 13,
+  'teacher-qbank': 14,
+  'ai-questions': 15,
+};
+
+/** 桌面预设 AppType → 工作台应用 typeId */
+export const APP_TYPE_TO_WORKBENCH_APP_ID: Readonly<Record<Exclude<AppType, 'textbook'>, string>> = {
+  note: 'notes',
+  exam: 'exam',
+  essay: 'essay',
+  translation: 'translation',
+  mindmap: 'notes',
+  handout: 'handout-studio',
+  materials: 'files',
+  teaching: 'teacher-qbank',
+  aiQuestions: 'ai-questions',
+};
+
+/** 解析一条桌面快捷方式对应的工作台应用 typeId（若不是应用快捷方式返回 null） */
+export function getWorkbenchAppIdForShortcut(shortcut: Pick<DesktopShortcut, 'type' | 'target'>): string | null {
+  if (shortcut.type !== 'app') return null;
+  if (shortcut.target.workbenchAppId) return shortcut.target.workbenchAppId;
+  const appType = shortcut.target.appType;
+  if (!appType || appType === 'textbook') return null;
+  return APP_TYPE_TO_WORKBENCH_APP_ID[appType] ?? null;
 }
 
 /** 预设定义（顺序即 addFromPreset 的索引，勿随意调整） */
@@ -243,6 +286,9 @@ interface DesktopState {
   /** 快捷方式列表 */
   shortcuts: DesktopShortcut[];
 
+  /** 上一次已同步到桌面的管理员默认桌面应用 typeId 列表（用于感知新增/移除） */
+  appliedDefaultAppIds: string[];
+
   /** 桌面根目录配置 */
   desktopRoot: DesktopRootConfig;
 
@@ -368,7 +414,21 @@ interface DesktopState {
   /**
    * 初始化默认快捷方式（首次使用时调用）
    */
-  initDefaultShortcuts: () => void;
+  initDefaultShortcuts: (
+    desiredAppIds?: readonly string[],
+    resolveLabel?: (typeId: string) => string,
+  ) => void;
+
+  /**
+   * 按管理员配置的默认桌面应用列表同步桌面图标：
+   * - 新增：管理员新开启的应用自动添加到桌面；
+   * - 移除：管理员关闭的原有默认应用自动从桌面移除；
+   * - 用户自行添加的资源/文件夹/快捷入口不受影响。
+   */
+  syncAdminDefaultDesktopApps: (
+    desiredAppIds: readonly string[],
+    resolveLabel?: (typeId: string) => string,
+  ) => void;
 
   /**
    * 设置桌面根目录
@@ -389,30 +449,61 @@ interface DesktopState {
  * - 0（无版本）：预设快捷方式只存翻译后的 name
  * - 1：预设快捷方式携带 presetKey，名称随界面语言解析
  */
-export const DESKTOP_STORE_VERSION = 3;
+export const DESKTOP_STORE_VERSION = 4;
 
-/** zustand persist migrate：旧数据回填 presetKey（并升级旧「新建…」入口） */
-export function migrateDesktopPersistedState(persisted: unknown): unknown {
+/** 根据工作台应用 typeId 构造对应的桌面快捷方式载荷（不含 id/position/createdAt） */
+function buildShortcutForWorkbenchApp(
+  typeId: string,
+  resolveLabel?: (typeId: string) => string,
+): Omit<DesktopShortcut, 'id' | 'position' | 'createdAt'> {
+  const presetIndex = WORKBENCH_APP_TO_PRESET_INDEX[typeId];
+  if (presetIndex !== undefined) {
+    const preset = getPresetAppShortcuts()[presetIndex];
+    if (preset) {
+      return {
+        ...preset,
+        target: { ...preset.target, workbenchAppId: typeId },
+      };
+    }
+  }
+  return {
+    name: resolveLabel?.(typeId) || typeId,
+    type: 'app',
+    target: {
+      workbenchAppId: typeId,
+      action: 'list',
+    },
+  };
+}
+
+/** zustand persist migrate：旧数据回填 presetKey、升级旧「新建…」入口、初始化默认应用同步追踪 */
+export function migrateDesktopPersistedState(persisted: unknown, version?: number): unknown {
   if (!persisted || typeof persisted !== 'object') return persisted;
-  const state = persisted as { shortcuts?: unknown };
+  const state = persisted as { shortcuts?: unknown; appliedDefaultAppIds?: unknown };
   if (!Array.isArray(state.shortcuts)) return persisted;
   const shortcuts = backfillPresetKeys(
     migrateCreateShortcutsToAppEntries(state.shortcuts as DesktopShortcut[]),
   );
-  if (shortcuts.length === 0) return { ...state, shortcuts };
-  const newPresets = getPresetAppShortcuts().slice(12).filter((preset) =>
-    !shortcuts.some((shortcut) => shortcut.type === 'app'
-      && shortcut.target.appType === preset.target.appType
-      && shortcut.target.action === 'list'));
-  const nextPosition = Math.max(...shortcuts.map((shortcut) => shortcut.position)) + 1;
+
+  // 兼容 v4 之前的持久化数据：将原有默认应用快捷方式登记为 appliedDefaultAppIds，
+  // 以便后续 syncAdminDefaultDesktopApps 能正确按管理员默认列表收敛增删。
+  const existingApplied = Array.isArray(state.appliedDefaultAppIds)
+    ? state.appliedDefaultAppIds.filter((id): id is string => typeof id === 'string')
+    : null;
+
+  if (existingApplied !== null && (version === undefined || version >= 4)) {
+    return { ...state, shortcuts, appliedDefaultAppIds: existingApplied };
+  }
+
+  const inferredApplied = new Set<string>();
+  for (const s of shortcuts) {
+    const appId = getWorkbenchAppIdForShortcut(s);
+    if (appId) inferredApplied.add(appId);
+  }
   return {
     ...state,
-    shortcuts: [...shortcuts, ...newPresets.map((preset, index) => ({
-      ...preset,
-      id: generateId(),
-      position: nextPosition + index,
-      createdAt: new Date().toISOString(),
-    }))],
+    shortcuts,
+    appliedDefaultAppIds: [...inferredApplied],
   };
 }
 
@@ -425,6 +516,7 @@ export const useDesktopStore = create<DesktopState>()(
   persist(
     (set, get) => ({
       shortcuts: [],
+      appliedDefaultAppIds: [],
       desktopRoot: {
         folderId: null,
         folderName: null,
@@ -606,7 +698,7 @@ export const useDesktopStore = create<DesktopState>()(
 
       clearShortcuts: () => set({ shortcuts: [] }),
 
-      initDefaultShortcuts: () => {
+      initDefaultShortcuts: (desiredAppIds, resolveLabel) => {
         const shortcuts = backfillPresetKeys(
           migrateCreateShortcutsToAppEntries(get().shortcuts),
         );
@@ -615,11 +707,74 @@ export const useDesktopStore = create<DesktopState>()(
         }
         if (shortcuts.length > 0) return; // 已有快捷方式，仅执行兼容迁移
 
-        // 添加默认快捷方式
-        const defaultPresets = [1, 13, 12, 15, 14, 0, 2, 3, 4];
-        defaultPresets.forEach(index => {
-          get().addFromPreset(index);
+        const targetAppIds = desiredAppIds ?? DEFAULT_DESKTOP_WORKBENCH_APP_IDS;
+        const uniqueIds = [...new Set(targetAppIds)];
+        uniqueIds.forEach((appId) => {
+          get().addShortcut(buildShortcutForWorkbenchApp(appId, resolveLabel));
         });
+        set({ appliedDefaultAppIds: uniqueIds });
+      },
+
+      syncAdminDefaultDesktopApps: (desiredAppIds, resolveLabel) => {
+        const desiredList = [...new Set(desiredAppIds)];
+        const desiredSet = new Set(desiredList);
+        const currentShortcuts = backfillPresetKeys(
+          migrateCreateShortcutsToAppEntries(get().shortcuts),
+        );
+        const prevApplied = get().appliedDefaultAppIds ?? [];
+        const prevAppliedSet = new Set(prevApplied);
+
+        // 首次桌面为空且从未同步过：直接按管理员配置初始化
+        if (currentShortcuts.length === 0 && prevApplied.length === 0) {
+          get().initDefaultShortcuts(desiredList, resolveLabel);
+          return;
+        }
+
+        // 1. 移除管理员已关闭的默认桌面应用图标（保留非应用快捷方式与其他未变更图标）
+        const removedAppIds = new Set<string>();
+        for (const oldId of prevAppliedSet) {
+          if (!desiredSet.has(oldId)) removedAppIds.add(oldId);
+        }
+
+        let nextShortcuts = removedAppIds.size > 0
+          ? currentShortcuts.filter((s) => {
+              const appId = getWorkbenchAppIdForShortcut(s);
+              return !appId || !removedAppIds.has(appId);
+            })
+          : currentShortcuts;
+
+        // 2. 添加管理员新开启的默认桌面应用图标（若桌面尚无对应应用图标）
+        const existingAppIds = new Set<string>();
+        for (const s of nextShortcuts) {
+          const appId = getWorkbenchAppIdForShortcut(s);
+          if (appId) existingAppIds.add(appId);
+        }
+
+        const toAdd = desiredList.filter((id) => !prevAppliedSet.has(id) && !existingAppIds.has(id));
+        if (toAdd.length > 0) {
+          let nextPos = nextShortcuts.length > 0
+            ? Math.max(...nextShortcuts.map((s) => s.position)) + 1
+            : 0;
+          const now = new Date().toISOString();
+          const additions: DesktopShortcut[] = toAdd.map((appId) => ({
+            ...buildShortcutForWorkbenchApp(appId, resolveLabel),
+            id: generateId(),
+            position: nextPos++,
+            createdAt: now,
+          }));
+          nextShortcuts = [...nextShortcuts, ...additions];
+        }
+
+        const appliedChanged =
+          prevApplied.length !== desiredList.length ||
+          desiredList.some((id, idx) => prevApplied[idx] !== id);
+
+        if (nextShortcuts !== get().shortcuts || appliedChanged) {
+          set({
+            shortcuts: nextShortcuts,
+            appliedDefaultAppIds: desiredList,
+          });
+        }
       },
 
       setDesktopRoot: (folderId, folderName = null, folderPath = null) => {
@@ -637,7 +792,7 @@ export const useDesktopStore = create<DesktopState>()(
     {
       name: 'learning-hub-desktop',
       version: DESKTOP_STORE_VERSION,
-      migrate: (persisted) => migrateDesktopPersistedState(persisted) as DesktopState,
+      migrate: (persisted, version) => migrateDesktopPersistedState(persisted, version) as DesktopState,
     }
   )
 );

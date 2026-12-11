@@ -267,6 +267,18 @@ export async function handleWorkspaceAuthHttp(
     return true;
   }
 
+  // Authenticated users read school-level app visibility & default desktop icon settings
+  if (pathname === '/api/auth/app-settings' && method === 'GET') {
+    const auth = await resolveRequestPrincipal(req, ctx);
+    if (!auth) {
+      sendJson(res, 401, { error: 'Unauthorized' });
+      return true;
+    }
+    const settings = ctx.store.getSchoolAppSettings(auth.principal.schoolId);
+    sendJson(res, 200, { settings });
+    return true;
+  }
+
   // ---------------- Admin Endpoints (`/api/admin/*`) ----------------
 
   if (!pathname.startsWith('/api/admin/')) {
@@ -861,6 +873,66 @@ export async function handleWorkspaceAuthHttp(
         sendJson(res, 200, { quota });
       } catch (error) {
         sendJson(res, 400, { error: error instanceof Error ? error.message : '设置配额失败' });
+      }
+      return true;
+    }
+  }
+
+  // --- School App Settings (Admin) ---
+  if (pathname === '/api/admin/app-settings') {
+    if (!principal) {
+      sendJson(res, 401, { error: 'Unauthorized' });
+      return true;
+    }
+    if (principal.status !== 'active') {
+      sendJson(res, 403, { error: 'Account is suspended' });
+      return true;
+    }
+    if (principal.mustChangePassword) {
+      sendJson(res, 403, { error: 'Password change required', code: 'MUST_CHANGE_PASSWORD' });
+      return true;
+    }
+    const isAdmin =
+      hasScope(principal, 'admin:org:manage') ||
+      hasScope(principal, 'admin:user:manage') ||
+      hasScope(principal, 'ai:quota:manage');
+    if (!isAdmin) {
+      sendJson(res, 403, { error: 'Missing required admin scope' });
+      return true;
+    }
+    if (method === 'GET') {
+      sendJson(res, 200, { settings: ctx.store.getSchoolAppSettings(principal.schoolId) });
+      return true;
+    }
+    if (method === 'PUT') {
+      try {
+        const body = await readJsonBody(req);
+        const hiddenAppIds = Array.isArray(body.hiddenAppIds)
+          ? body.hiddenAppIds.filter((x): x is string => typeof x === 'string')
+          : [];
+        const defaultDesktopAppIds = Array.isArray(body.defaultDesktopAppIds)
+          ? body.defaultDesktopAppIds.filter((x): x is string => typeof x === 'string')
+          : [];
+        const settings = ctx.store.setSchoolAppSettings(
+          principal.schoolId,
+          { hiddenAppIds, defaultDesktopAppIds },
+          principal.userId,
+        );
+        ctx.store.appendAuditLog({
+          schoolId: principal.schoolId,
+          actorId: principal.userId,
+          action: 'admin.app_settings.update',
+          targetType: 'school',
+          targetId: principal.schoolId,
+          result: 'success',
+          detail: {
+            hiddenAppIds: settings.hiddenAppIds,
+            defaultDesktopAppIds: settings.defaultDesktopAppIds,
+          },
+        });
+        sendJson(res, 200, { settings });
+      } catch (error) {
+        sendJson(res, 400, { error: error instanceof Error ? error.message : '保存应用设置失败' });
       }
       return true;
     }

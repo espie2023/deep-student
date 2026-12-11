@@ -22,6 +22,7 @@ import { useLongPress, type LongPressPoint } from '@/hooks/mobile/useLongPress';
 import { showGlobalNotification } from '@/components/UnifiedNotification';
 import type { DstuNodeType } from '@/dstu/types';
 import {
+  getWorkbenchAppIdForShortcut,
   resolveShortcutName,
   useDesktopShortcutName,
   useDesktopStore,
@@ -30,6 +31,7 @@ import {
 } from '@/features/learning-hub/stores/desktopStore';
 import type { QuickAccessType } from '@/features/learning-hub/stores/finderStore';
 import { getShortcutIcon } from '@/features/learning-hub/components/finder/shortcutIcons';
+import { appRegistry } from '../core/appRegistry';
 import { workbenchBus } from '../core/workbenchBus';
 import {
   isEditableTarget,
@@ -51,6 +53,7 @@ import './DesktopShortcuts.css';
 import { isComposingKeyEvent } from '@/utils/isComposingKeyEvent';
 import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
 import { isAppAllowedForPrincipal } from '../core/appScopePolicy';
+import { useWorkbenchAppConfigStore } from '../core/workbenchAppConfigStore';
 
 // ---------------------------------------------------------------------------
 // 打开快捷方式（与资源库桌面 handleShortcutClick 同语义，落点换成 workbench 窗口）
@@ -122,7 +125,7 @@ export function openDesktopShortcut(
       break;
     case 'app': {
       const appType = shortcut.target.appType;
-      if (!appType) return;
+      const workbenchAppId = shortcut.target.workbenchAppId;
       if (appType === 'textbook') {
         openFilesWithActivation('openQuickAccess', { type: 'textbooks' });
       } else if (appType === 'mindmap') {
@@ -136,9 +139,14 @@ export function openDesktopShortcut(
             detail: { forceFocusMindmap: true, preferredView: 'mindmap' },
           }));
         }
-      } else {
+      } else if (appType) {
         workbenchBus.launch({
           typeId: APP_TYPE_TO_WORKBENCH_TYPE_ID[appType],
+          reason: 'shortcut',
+        });
+      } else if (workbenchAppId) {
+        workbenchBus.launch({
+          typeId: workbenchAppId,
           reason: 'shortcut',
         });
       }
@@ -292,9 +300,18 @@ const ShortcutIcon: React.FC<ShortcutIconProps> = ({
   onRenameCommit,
   onRenameCancel,
 }) => {
+  const { t: tWorkbench } = useTranslation(['workbench', 'plugin_manager']);
   const Icon = getShortcutIcon(shortcut);
+  const workbenchAppDef =
+    shortcut.type === 'app' && !shortcut.target.appType && shortcut.target.workbenchAppId
+      ? appRegistry.get(shortcut.target.workbenchAppId)
+      : undefined;
   // 预设快捷方式（未改名）跟随当前界面语言，语言切换时实时更新
-  const displayName = useDesktopShortcutName(shortcut);
+  const rawDisplayName = useDesktopShortcutName(shortcut);
+  const displayName =
+    workbenchAppDef && shortcut.name === shortcut.target.workbenchAppId
+      ? tWorkbench(workbenchAppDef.nameKey, { defaultValue: rawDisplayName })
+      : rawDisplayName;
   const [editName, setEditName] = useState(displayName);
   // 触屏无双击语义：单击直接打开
   const isTouchPrimary = useMediaQuery('(pointer: coarse)');
@@ -360,7 +377,13 @@ const ShortcutIcon: React.FC<ShortcutIconProps> = ({
       onContextMenu={(e) => onContextMenu(e, shortcut)}
     >
       <span className="wb-desk-icon__art" aria-hidden="true">
-        <Icon size={52} />
+        {workbenchAppDef ? (
+          <span className="flex h-[52px] w-[52px] items-center justify-center rounded-2xl bg-card/90 shadow-sm ring-1 ring-border/60 [&>img]:h-10 [&>img]:w-10 [&>svg]:h-8 [&>svg]:w-8">
+            {workbenchAppDef.icon}
+          </span>
+        ) : (
+          <Icon size={52} />
+        )}
       </span>
       {editing ? (
         <input
@@ -536,23 +559,28 @@ interface IconDragVisual {
 
 export const DesktopShortcutsLayer: React.FC<DesktopShortcutsLayerProps> = ({ desktopRef }) => {
   const { t } = useTranslation('learningHub');
-  const { removeShortcut, renameShortcut, moveShortcut, initDefaultShortcuts } = useDesktopStore(
+  const { t: tWorkbench } = useTranslation(['workbench', 'plugin_manager']);
+  const { removeShortcut, renameShortcut, moveShortcut, syncAdminDefaultDesktopApps } = useDesktopStore(
     useShallow((state) => ({
       removeShortcut: state.removeShortcut,
       renameShortcut: state.renameShortcut,
       moveShortcut: state.moveShortcut,
-      initDefaultShortcuts: state.initDefaultShortcuts,
+      syncAdminDefaultDesktopApps: state.syncAdminDefaultDesktopApps,
     })),
   );
   const rawShortcuts = useDesktopStore((state) => state.shortcuts);
   const principal = useWorkspaceAuthStore((state) => state.principal);
+  const hiddenAppIds = useWorkbenchAppConfigStore((state) => state.hiddenAppIds);
+  const defaultDesktopAppIds = useWorkbenchAppConfigStore((state) => state.defaultDesktopAppIds);
+  const fetchAppConfigFromServer = useWorkbenchAppConfigStore((state) => state.fetchFromServer);
   const shortcuts = useMemo(
     () => rawShortcuts.filter((shortcut) => {
-      const app = shortcut.target.appType;
-      if (shortcut.type !== 'app' || !app || app === 'textbook') return true;
-      return isAppAllowedForPrincipal(APP_TYPE_TO_WORKBENCH_TYPE_ID[app], principal);
+      if (shortcut.type !== 'app') return true;
+      const appId = getWorkbenchAppIdForShortcut(shortcut);
+      if (!appId) return true;
+      return isAppAllowedForPrincipal(appId, principal, hiddenAppIds);
     }).sort((a, b) => a.position - b.position),
-    [rawShortcuts, principal],
+    [rawShortcuts, principal, hiddenAppIds],
   );
   const shortcutsRef = useRef(shortcuts);
   shortcutsRef.current = shortcuts;
@@ -594,10 +622,19 @@ export const DesktopShortcutsLayer: React.FC<DesktopShortcutsLayerProps> = ({ de
     setPrimarySelectedId((prev) => (prev && validIds.has(prev) ? prev : null));
   }, [shortcuts]);
 
-  // 与资源库桌面一致：首次使用初始化默认快捷方式
+  // 多用户模式登录/切换账号时拉取服务端校区应用配置
   useEffect(() => {
-    initDefaultShortcuts();
-  }, [initDefaultShortcuts]);
+    if (!principal?.userId) return;
+    void fetchAppConfigFromServer();
+  }, [principal?.userId, fetchAppConfigFromServer]);
+
+  // 按管理员配置的默认桌面应用列表初始化并同步桌面图标（新增/移除实时生效）
+  useEffect(() => {
+    syncAdminDefaultDesktopApps(defaultDesktopAppIds, (typeId) => {
+      const def = appRegistry.get(typeId);
+      return def ? tWorkbench(def.nameKey, { defaultValue: typeId }) : typeId;
+    });
+  }, [defaultDesktopAppIds, syncAdminDefaultDesktopApps, tWorkbench]);
 
   // 拖资源/文件夹到桌面空白处 → 创建快捷方式（认领 drop，替代默认落点开窗）
   useEffect(() => {
