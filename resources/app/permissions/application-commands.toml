@@ -700,6 +700,7 @@ commands.allow = [
   "quick_assistant_apply_enabled",
   "quick_assistant_hide",
   "quick_assistant_show",
+  "qbank_ai_classify_question",
   "qbank_ai_grade",
   "qbank_ai_generate_questions",
   "qbank_batch_create_questions",
