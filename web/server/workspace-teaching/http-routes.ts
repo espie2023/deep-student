@@ -4,6 +4,7 @@
  * Same-Origin CSRF checks on mutations, and live Scope / ReBAC checks in `WorkspaceTeachingStore`.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { diagnosisRequest } from './diagnosis.ts';
 import { isSameOriginRequest } from '../auth.ts';
 import { resolveRequestPrincipal, type WorkspaceAuthHttpContext } from '../workspace-auth/http-routes.ts';
 import { hasScope } from '../workspace-auth/scopes.ts';
@@ -86,6 +87,12 @@ export async function handleWorkspaceTeachingHttp(
   const authStore = ctx.authCtx.store;
 
   try {
+    if (pathname === '/api/teaching/diagnoses') {
+      if (!hasScope(principal, 'qbank:item:manage:own') && !hasScope(principal, 'admin:org:manage')) throw new TeachingError(403, '仅教师或管理员可使用学情诊断');
+      const body = method === 'POST' ? await readJsonBody(req, 48 * 1024 * 1024) : {};
+      sendJson(res, 200, diagnosisRequest(teachingStore, principal, method, url, body));
+      return true;
+    }
     // ------------------------------------------------------------------ Context & Directory
     if (pathname === '/api/teaching/context' && method === 'GET') {
       const subjects = authStore.listSubjects(principal.schoolId);

@@ -2,6 +2,7 @@
   "extends": "../tsconfig.host.json",
   "include": [
     "server/**/*.ts",
+    "../host/platform/files/pako.d.ts",
     "shared/**/*.ts",
     "tests/**/*.ts"
   ]

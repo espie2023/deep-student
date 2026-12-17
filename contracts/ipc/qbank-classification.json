@@ -3,6 +3,15 @@
   "generator": "manual",
   "commands": [
     {
+      "name": "qbank_diagnosis",
+      "lane": "L14-qbank",
+      "async": true,
+      "args": [{ "key": "content", "optional": false, "schema": { "type": "string" } }],
+      "result": { "type": "string" },
+      "error": { "$ref": "_shared.json#/$defs/AppError" },
+      "frontend": "app"
+    },
+    {
       "name": "qbank_ai_classify_question",
       "lane": "L14-qbank",
       "async": true,

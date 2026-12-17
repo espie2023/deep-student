@@ -1,3 +1,5 @@
+import { diagnosisRequest } from '../server/workspace-teaching/diagnosis.ts';
+import { authorizeHostCommand, isQuotaMeteredAiCommand } from '../server/workspace-auth/scope-guard.ts';
 /**
  * Phase 2 acceptance test suite matching 师生工作台需求文档.md §7 (A02 - A09)
  * plus 3-level sharing (School / Subject+Grade / Class) and Student Self-Authored Questions.
@@ -410,6 +412,12 @@ describe('Phase 2: Teaching Loop Acceptance Suite (A02 - A09)', () => {
         mustChangePassword: false,
       });
       const pAdmin = f.authStore.resolvePrincipal(admin.id)!;
+      expect(authorizeHostCommand('qbank_diagnosis', pAdmin).allowed).toBe(true);
+      const diagnosisData = { title: '管理员诊断', subjectId: 'subj_math', pages: [], history: [] };
+      const diagnosisUrl = new URL('http://localhost/api/teaching/diagnoses');
+      const created = diagnosisRequest(f.teachingStore, pAdmin, 'POST', diagnosisUrl, diagnosisData) as {id:string};
+      expect(diagnosisRequest(f.teachingStore, pAdmin, 'GET', new URL('?id=' + created.id, diagnosisUrl), {})).toMatchObject({mine:true});
+      expect(() => diagnosisRequest(f.teachingStore, f.pMathA, 'GET', new URL('?id=' + created.id, diagnosisUrl), {})).toThrow();
 
       // 1. Teacher A shares a note to class1, a mindmap to subject_grade, and a media file to colleague Teacher B
       const noteShare = f.teachingStore.createResourceShare(f.pMathA, {
@@ -624,4 +632,40 @@ describe('Phase 2: Teaching Loop Acceptance Suite (A02 - A09)', () => {
       f.authStore.close();
     }
   });
+});
+
+
+it('diagnosis: owner-only originals, live teacher shares, revocation and deletion', async () => {
+  const { teachingStore: store, authStore, pMathA, pMathB, pPhys, pStuA } = await setupCampusFixture();
+  try {
+    expect(authorizeHostCommand('qbank_diagnosis', pStuA).allowed).toBe(false);
+    expect(authorizeHostCommand('qbank_diagnosis', pMathA).allowed).toBe(true);
+    expect(isQuotaMeteredAiCommand('qbank_diagnosis')).toBe(true);
+    const base = new URL('http://localhost/api/teaching/diagnoses');
+    const data = { title: '期中', subjectId: 'subj_math', pages: ['original'], history: ['analysis'] };
+    const { id } = diagnosisRequest(store, pMathA, 'POST', base, data) as { id: string };
+    const url = new URL('?id=' + id, base);
+    const read = (principal: typeof pMathA) => diagnosisRequest(store, principal, 'GET', url, {});
+    expect(read(pMathA)).toMatchObject({ mine: true, body: data });
+    expect(() => read(pMathB)).toThrow();
+    const share = { resourceType: 'diagnosis', resourceId: id, shareLevel: 'user', targetUserId: pMathB.userId } as const;
+    expect(() => store.createResourceShare(pMathB, { ...share, targetUserId: pMathA.userId })).toThrow();
+    expect(() => store.createResourceShare(pMathA, { ...share, targetUserId: pPhys.userId })).toThrow();
+    const grant = store.createResourceShare(pMathA, share);
+    expect(read(pMathB)).toMatchObject({ mine: false, body: { pages: [], history: ['analysis'] } });
+    expect(() => diagnosisRequest(store, pMathB, 'DELETE', url, {})).toThrow();
+    expect(() => diagnosisRequest(store, pMathA, 'POST', url, data)).toThrow();
+    store.revokeShare(pMathA, grant.id);
+    expect(() => read(pMathB)).toThrow();
+    expect(() => store.createResourceShare(pMathA, { ...share, shareLevel: 'school' })).toThrow();
+    const authorized = { ...pMathA, scopes: [...pMathA.scopes, 'resource:share:school'] };
+    store.createResourceShare(authorized, { ...share, shareLevel: 'school' });
+    expect(() => read(pStuA)).toThrow();
+    expect(read(pPhys)).toMatchObject({ mine: false });
+    diagnosisRequest(store, pMathA, 'DELETE', url, {});
+    expect(() => read(pPhys)).toThrow();
+  } finally {
+    store.close();
+    authStore.close();
+  }
 });

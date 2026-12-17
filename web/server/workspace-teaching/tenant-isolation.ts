@@ -262,6 +262,9 @@ function inferEntityTypeFromCmd(cmd: string): string {
 export function createTenantIsolationHook(teachingStore: WorkspaceTeachingStore): CommandTenantHook {
   return {
     beforeInvoke(cmd, args, principal) {
+      if (cmd === 'qbank_diagnosis' && !principal.scopes.includes('qbank:item:manage:own') && !principal.scopes.includes('admin:org:manage')) {
+        return { allowed: false, reason: '仅教师可使用学情诊断' };
+      }
       const authPrincipal = principal as unknown as AuthPrincipal;
       const targetIds = extractTargetIdsFromArgs(args);
       if (targetIds.length === 0) return { allowed: true };

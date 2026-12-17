@@ -290,3 +290,19 @@ describe('import_question_bank (host.invoke)', () => {
     }
   });
 });
+
+it('qbank_diagnosis: separate grading prompt, no implicit OCR bypass', async () => {
+  const f = await fixture({ reply: async () => '{"rows":[{"id":"1"}]}' });
+  try {
+    const text = await f.host.invoke<string>('qbank_diagnosis', {
+      content: JSON.stringify({ request: '第 1 题', photos: ['YWJj'] }),
+    });
+    expect(JSON.parse(text)).toMatchObject({ visual: true, analysis: { rows: [{ id: '1' }] } });
+    expect(f.calls).toHaveLength(1);
+    await expect(f.host.invoke('qbank_diagnosis', {
+      content: JSON.stringify({ image: 'YWJj' }),
+    })).rejects.toThrow();
+  } finally {
+    await f.dispose();
+  }
+});

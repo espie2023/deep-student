@@ -32,6 +32,7 @@ export const RESOURCE_TYPE_LABELS: Record<ShareableResourceType, string> = {
   media: '音视频讲义',
   deck: '闪卡组',
   rubric: '作文量表模板',
+  diagnosis: '学情诊断',
 };
 
 export const SHARE_LEVEL_LABELS: Record<ShareLevel, string> = {
@@ -103,14 +104,14 @@ export const ResourceShareDialog: React.FC<ResourceShareDialogProps> = ({
       setCtx(contextRes);
       setShares(mySharesRes.shares);
       if (!targetClassId && contextRes.classes[0]) setTargetClassId(contextRes.classes[0].id);
-      if (!targetSubjectId && contextRes.subjects[0]) setTargetSubjectId(contextRes.subjects[0].id);
+      if (!targetSubjectId && contextRes.subjects[0]) setTargetSubjectId(String(resourceMeta?.subjectId || contextRes.subjects[0].id));
       if (!targetUserId && contextRes.colleagueTeachers[0]) setTargetUserId(contextRes.colleagueTeachers[0].id);
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载共享信息失败');
     } finally {
       setLoading(false);
     }
-  }, [open, resourceId, resourceType, targetClassId, targetSubjectId, targetUserId]);
+  }, [open, resourceId, resourceType, resourceMeta?.subjectId, targetClassId, targetSubjectId, targetUserId]);
 
   useEffect(() => {
     void refresh();

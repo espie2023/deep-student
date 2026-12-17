@@ -64,6 +64,16 @@ export function registerTeachingWorkbenchApps(): void {
   if (registered) return;
   registered = true;
   contributeWorkbenchApp(teacherQbankAppDefinition);
+  contributeWorkbenchApp({
+    typeId: 'diagnosis',
+    nameKey: 'workbench:apps.diagnosis',
+    icon: <Exam weight="duotone" className="h-7 w-7 text-teal-600" />,
+    instanceMode: 'single',
+    memoryWeight: 2,
+    defaultFrame: { w: 1080, h: 740 },
+    minSize: { w: 560, h: 460 },
+    render: React.lazy(() => import('@/features/diagnosis/DiagnosisApp')),
+  });
   contributeWorkbenchApp(studentAssignmentsAppDefinition);
   contributeWorkbenchApp(campusAdminAppDefinition);
   contributeWorkbenchApp(aiQuestionsAppDefinition);

@@ -5,6 +5,12 @@
 import type Database from 'better-sqlite3';
 
 export const WORKSPACE_TEACHING_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS teacher_diagnoses (
+  id TEXT PRIMARY KEY, school_id TEXT NOT NULL, owner_id TEXT NOT NULL,
+  subject_id TEXT NOT NULL, title TEXT NOT NULL, updated_at TEXT NOT NULL,
+  revision INTEGER NOT NULL, body TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_diagnoses_owner ON teacher_diagnoses(school_id, owner_id, updated_at);
 CREATE TABLE IF NOT EXISTS teacher_questions (
   id TEXT PRIMARY KEY,
   school_id TEXT NOT NULL,
@@ -42,7 +48,7 @@ CREATE TABLE IF NOT EXISTS question_personal_tags (
 CREATE TABLE IF NOT EXISTS resource_shares (
   id TEXT PRIMARY KEY,
   school_id TEXT NOT NULL,
-  resource_type TEXT NOT NULL CHECK (resource_type IN ('question', 'exam', 'exam_sheet', 'note', 'mindmap', 'translation', 'file', 'folder', 'media', 'deck', 'rubric')),
+  resource_type TEXT NOT NULL CHECK (resource_type IN ('question', 'exam', 'exam_sheet', 'note', 'mindmap', 'translation', 'file', 'folder', 'media', 'deck', 'rubric', 'diagnosis')),
   resource_id TEXT NOT NULL,
   resource_title TEXT NOT NULL DEFAULT '',
   resource_meta_json TEXT NOT NULL DEFAULT '{}',
@@ -263,7 +269,7 @@ export function initializeWorkspaceTeachingSchema(db: Database.Database): void {
   const tbl = db
     .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'resource_shares'`)
     .get() as { sql?: string } | undefined;
-  if (tbl?.sql && (!tbl.sql.includes("'media'") || !tbl.sql.includes('resource_title'))) {
+  if (tbl?.sql && (!tbl.sql.includes("'diagnosis'") || !tbl.sql.includes('resource_title'))) {
     const cols = (db.prepare(`PRAGMA table_info(resource_shares)`).all() as Array<{ name: string }>).map((c) => c.name);
     const hasTitle = cols.includes('resource_title');
     const hasMeta = cols.includes('resource_meta_json');
@@ -273,7 +279,7 @@ export function initializeWorkspaceTeachingSchema(db: Database.Database): void {
         CREATE TABLE resource_shares (
           id TEXT PRIMARY KEY,
           school_id TEXT NOT NULL,
-          resource_type TEXT NOT NULL CHECK (resource_type IN ('question', 'exam', 'exam_sheet', 'note', 'mindmap', 'translation', 'file', 'folder', 'media', 'deck', 'rubric')),
+          resource_type TEXT NOT NULL CHECK (resource_type IN ('question', 'exam', 'exam_sheet', 'note', 'mindmap', 'translation', 'file', 'folder', 'media', 'deck', 'rubric', 'diagnosis')),
           resource_id TEXT NOT NULL,
           resource_title TEXT NOT NULL DEFAULT '',
           resource_meta_json TEXT NOT NULL DEFAULT '{}',

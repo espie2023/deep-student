@@ -35,7 +35,34 @@ function required<T>(ctx: Context, name: string, label: string): T {
   return service;
 }
 
-/** 组合导入命令依赖（旧 checkpoint 的视觉分支经 L18 `questionImportVision`）。 */
+/** 题库导入与学情诊断共用平台模型和文档解析依赖。 */
+export function createImportRunnerHost(ctx: Context): import('./question-import-runner.ts').ImportRunnerHost {
+  const log = ctx.logger('qbank');
+  const repos = required<VfsReposService>(ctx, 'vfsRepo', 'VFS');
+  const db = ctx.storage.database('vfs');
+  const blobsDir = path.join(ctx.storage.locations.activeDir, 'vfs_blobs');
+  const nativeImage = cropImageCodecOf(ctx);
+  const figures: GenerationFiguresHost = { db, blobsDir, repos, nativeImage };
+  const sources: SourceLoaderHost = {
+    db, blobsDir, repos,
+    rasterizer: required<PageRasterizerService>(ctx, 'pageRasterizer', '页面栅格化服务'),
+    docs: required<DocsService>(ctx, 'docs', '文档解析服务'),
+    nativeImage,
+    log,
+  };
+  const llm = required<LLMManager>(ctx, 'llm', 'LLM 服务');
+  return {
+    sources, figures, llm,
+    ocr: ctx.get('llmOcrModels') as LlmOcrModels | undefined,
+    questionAuthoring: required<LlmQuestionAuthoring>(ctx, 'llmQuestionAuthoring', '题目解析 LLM 服务'),
+    fetch: globalThis.fetch,
+    getSetting: (key) => {
+      try { return ctx.settings.get(key); } catch { return null; }
+    },
+    log,
+  };
+}
+
 export function importCommandDepsOf(ctx: Context, registry: QuestionImportCancellations): ImportCommandDeps {
   const log = ctx.logger('qbank');
   const host = (): ImportServiceHost => {
@@ -45,26 +72,7 @@ export function importCommandDepsOf(ctx: Context, registry: QuestionImportCancel
     const blobsDir = path.join(ctx.storage.locations.activeDir, 'vfs_blobs');
     // 来源加载与抽取依赖在实际调用时解析：zip/json 分支不需要 L18/L02 服务。
     const runner = () => {
-      const nativeImage = cropImageCodecOf(ctx);
-      const figures: GenerationFiguresHost = { db, blobsDir, repos, nativeImage };
-      const sources: SourceLoaderHost = {
-        db, blobsDir, repos,
-        rasterizer: required<PageRasterizerService>(ctx, 'pageRasterizer', '页面栅格化服务'),
-        docs: required<DocsService>(ctx, 'docs', '文档解析服务'),
-        nativeImage,
-        log,
-      };
-      const llm = required<LLMManager>(ctx, 'llm', 'LLM 服务');
-      return documentAuthoring({
-        sources, figures, llm,
-        ocr: ctx.get('llmOcrModels') as LlmOcrModels | undefined,
-        questionAuthoring: required<LlmQuestionAuthoring>(ctx, 'llmQuestionAuthoring', '题目解析 LLM 服务'),
-        fetch: globalThis.fetch,
-        getSetting: (key) => {
-          try { return ctx.settings.get(key); } catch { return null; }
-        },
-        log,
-      });
+      return documentAuthoring(createImportRunnerHost(ctx));
     };
     const documents: DocumentAuthoring = {
       loadSourceBundle: (content, format, name, cancel) => runner().loadSourceBundle(content, format, name, cancel),

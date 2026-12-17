@@ -440,7 +440,20 @@ export class WorkspaceTeachingStore {
     if (!resourceId) {
       throw new TeachingError(400, '缺少资源标识');
     }
+    if (input.resourceType === 'diagnosis') {
+      const record = this.db.prepare('SELECT subject_id FROM teacher_diagnoses WHERE id=? AND owner_id=? AND school_id=?')
+        .get(resourceId, principal.userId, principal.schoolId) as {subject_id:string} | undefined;
+      if (!record || (!hasScope(principal, 'qbank:item:manage:own') && !hasScope(principal, 'admin:org:manage'))) throw new TeachingError(403, '仅创建老师可共享诊断');
+      if (input.shareLevel === 'user' && (!input.targetUserId ||
+          !this.authStore.teacherHasSubject(input.targetUserId, record.subject_id, principal.schoolId))) {
+        throw new TeachingError(403, '请选择本校同科老师');
+      }
+      if (input.shareLevel === 'subject_grade' && input.targetSubjectId !== record.subject_id) {
+        throw new TeachingError(400, '请选择诊断所属学科');
+      }
+    }
     const allowedTypes = new Set<ShareableResourceType>([
+      'diagnosis',
       'question',
       'exam',
       'exam_sheet',
@@ -624,6 +637,13 @@ export class WorkspaceTeachingStore {
 
     const visible = allShares.filter((s) => {
       if (s.granterId === principal.userId) return false;
+      if (s.resourceType === 'diagnosis') {
+        if (!hasScope(principal, 'qbank:item:manage:own') && !hasScope(principal, 'admin:org:manage')) return false;
+        if (s.shareLevel === 'user') return s.targetUserId === principal.userId;
+        if (s.shareLevel === 'class') return !!s.targetClassId && myClassIds.has(s.targetClassId);
+        if (s.shareLevel === 'subject_grade') return teacherSubjects.some(ts =>
+          ts.subjectId === s.targetSubjectId && (!s.targetGradeId || !ts.gradeId || ts.gradeId === s.targetGradeId));
+      }
       if (filter.subjectId && s.targetSubjectId !== filter.subjectId) return false;
       if (filter.gradeId && s.targetGradeId !== filter.gradeId) return false;
       if (filter.classId && s.targetClassId !== filter.classId) return false;

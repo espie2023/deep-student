@@ -13,6 +13,7 @@ import { PROTECTED_APP_IDS, useWorkbenchAppConfigStore } from './workbenchAppCon
  */
 const APP_ICON_SCOPE_RULES: Readonly<Record<string, readonly string[]>> = {
   // Role-specific dedicated modules (icon-level separation)
+  diagnosis: ['qbank:item:manage:own', 'admin:org:manage'],
   'teacher-qbank': [
     'qbank:item:manage:own',
     'qbank:item:read:shared',
@@ -83,6 +84,7 @@ export function getRoleDockIconsForPrincipal(
   const icons: string[] = [];
   if (isAppAllowedForPrincipal('campus-admin', principal, hiddenAppIds)) icons.push('campus-admin');
   if (isAppAllowedForPrincipal('teacher-qbank', principal, hiddenAppIds)) icons.push('teacher-qbank');
+  if (isAppAllowedForPrincipal('diagnosis', principal, hiddenAppIds)) icons.push('diagnosis');
   if (isAppAllowedForPrincipal('student-assignments', principal, hiddenAppIds)) icons.push('student-assignments');
   return icons;
 }

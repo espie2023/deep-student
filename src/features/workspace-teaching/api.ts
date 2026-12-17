@@ -15,6 +15,7 @@ export interface UserSummary {
 }
 
 export type ShareableResourceType =
+  | 'diagnosis'
   | 'question'
   | 'exam'
   | 'exam_sheet'

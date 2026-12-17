@@ -214,6 +214,7 @@ export async function runOcr(
   ocrConfigId: string | null,
   progress: ProgressSink,
   cancel: AbortSignal | null,
+  readImage = (hash: string) => loadPageImageBytes(host.figures, hash),
 ): Promise<OcrBundleResult | null> {
   ensureActive(cancel);
   if (bundle.pages.length === 0) return null;
@@ -371,7 +372,7 @@ export async function runOcr(
         // 图片来源（单图/批量图片/DOCX 内嵌图）保持逐张直接调用百度接口。
         for (const page of sourcePages) {
           ensureActive(cancel);
-          const bytes = loadPageImageBytes(host.figures, page.blob_hash);
+          const bytes = readImage(page.blob_hash);
           const mime = imageMime(bytes);
           const dataUrl = `data:${mime};base64,${toBase64(bytes)}`;
           const startedAt = Date.now();
@@ -417,8 +418,7 @@ export async function runOcr(
     return { id: ocrConfig.id, name: ocrConfig.name, model: ocrConfig.model, pagesText };
   }
 
-  const loadPage = (hash: string) => loadPageImageBytes(host.figures, hash);
-  const original = userContent(bundle, loadPage, '请完整识别所有页面内容。');
+  const original = userContent(bundle, readImage, '请完整识别所有页面内容。');
   const evidence = await questionJson(host, ocrConfig, VISUAL_EVIDENCE_PROMPT, original, cancel, bundle);
   progress?.({ type: 'OcrPhaseCompleted', total_images: total, total_chars: evidence.content.length });
   return {

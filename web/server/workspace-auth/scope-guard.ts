@@ -48,6 +48,7 @@ const ADMIN_ONLY_COMMAND_PREFIXES: readonly string[] = [
 
 /** Domain command prefix -> any of these scopes grants access. */
 const COMMAND_SCOPE_RULES: ReadonlyArray<{ prefixes: readonly string[]; anyOfScopes: readonly string[] }> = [
+  { prefixes: ['qbank_diagnosis'], anyOfScopes: ['qbank:item:manage:own', 'admin:org:manage'] },
   {
     prefixes: ['qbank_', 'exam_sheet_', 'question_'],
     anyOfScopes: [
@@ -90,6 +91,7 @@ const QUOTA_METERED_AI_COMMAND_PREFIXES: readonly string[] = [
   'translation_translate',
   'exam_generate',
   'qbank_ai_',
+  'qbank_diagnosis',
 ];
 
 export function isQuotaMeteredAiCommand(cmd: string): boolean {

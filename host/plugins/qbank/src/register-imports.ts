@@ -14,6 +14,7 @@ import {
 } from './csv-commands.ts';
 import { listExamSheetSessions } from './exam-sheet-sessions.ts';
 import { importQuestionBank, importQuestionBankStream, resumeQuestionImport } from './question-import-commands.ts';
+import { diagnose } from './diagnosis.ts';
 import { importCommandDepsOf } from './question-import-wiring.ts';
 import { examSheetSessionCall, serviceCall, serviceCallAsync, type QbankPluginDeps } from './plugin-deps.ts';
 
@@ -69,6 +70,8 @@ export function registerImports(deps: QbankPluginDeps): void {
     ({ importId }) => qbank.questionImports.cancel(importId));
   // commands.rs:1087 / 1122 / 1285 —— 题目集导入与断点续导。
   const importDeps = importCommandDepsOf(ctx, qbank.questionImports);
+  ctx.commands.register<{ content: string }>('qbank_diagnosis', ({ content }) =>
+    serviceCallAsync(() => diagnose(ctx, content)));
   ctx.commands.register<{ request: ImportQuestionBankRequest }>('import_question_bank',
     ({ request }) => serviceCallAsync(() => importQuestionBank(importDeps, request)));
   ctx.commands.register<{ request: ImportQuestionBankRequest }>('import_question_bank_stream',
