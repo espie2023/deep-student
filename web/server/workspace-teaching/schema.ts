@@ -11,6 +11,29 @@ CREATE TABLE IF NOT EXISTS teacher_diagnoses (
   revision INTEGER NOT NULL, body TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_diagnoses_owner ON teacher_diagnoses(school_id, owner_id, updated_at);
+CREATE TABLE IF NOT EXISTS diagnosis_pages (
+  diagnosis_id TEXT NOT NULL,
+  page_hash TEXT NOT NULL,
+  mime TEXT NOT NULL DEFAULT 'image/jpeg',
+  image_data TEXT NOT NULL,
+  width INTEGER,
+  height INTEGER,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (diagnosis_id, page_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_diag_pages_diag ON diagnosis_pages(diagnosis_id);
+CREATE TABLE IF NOT EXISTS diagnosis_fact_cache (
+  diagnosis_id TEXT NOT NULL,
+  cache_key TEXT NOT NULL,
+  page_hash TEXT NOT NULL,
+  rotation INTEGER NOT NULL DEFAULT 0,
+  model TEXT NOT NULL,
+  facts_json TEXT NOT NULL,
+  meta_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (diagnosis_id, cache_key)
+);
+CREATE INDEX IF NOT EXISTS idx_diag_cache_diag ON diagnosis_fact_cache(diagnosis_id);
 CREATE TABLE IF NOT EXISTS teacher_questions (
   id TEXT PRIMARY KEY,
   school_id TEXT NOT NULL,

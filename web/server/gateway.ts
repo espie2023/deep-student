@@ -634,6 +634,7 @@ export interface WebHostGateway {
   handleStageUpload(fileName: string, req: IncomingMessage, res: ServerResponse): Promise<void>;
   handlePrepareSave(bodyJson: string, res: ServerResponse): Promise<void>;
   handleDownloadExport(exportId: string, res: ServerResponse): Promise<void>;
+  invokeHostCommand(cmd: string, args: unknown, principal?: AuthPrincipal): Promise<unknown>;
   shutdown(): Promise<void>;
 }
 
@@ -811,14 +812,21 @@ export function createWebHostGateway(options: WebGatewayOptions): WebHostGateway
   let activeBridge!: InProcessHostBridge;
   let activeSession!: HostSession;
 
-  const invokeHostCommand = (cmd: string, args: unknown): Promise<unknown> =>
+  const invokeHostCommand = (cmd: string, args: unknown, principal?: AuthPrincipal): Promise<unknown> =>
     new Promise<unknown>((resolveInvoke, rejectInvoke) => {
       if (!activeBridge) {
         rejectInvoke(new Error('WebUI Host bridge is not initialized'));
         return;
       }
+      const headers: Record<string, string> | undefined = principal
+        ? {
+            'x-ds-principal-json': JSON.stringify(principal),
+            'x-ds-principal-user-id': principal.userId,
+            'x-ds-principal-school-id': principal.schoolId,
+          }
+        : undefined;
       activeBridge.invoke(
-        { cmd, args, source: { window: 'main', webview: 'main' } },
+        { cmd, args, ...(headers ? { headers } : {}), source: { window: 'main', webview: 'main' } },
         {
           webview: 'main',
           resolve: (result) => {
@@ -1197,6 +1205,7 @@ export function createWebHostGateway(options: WebGatewayOptions): WebHostGateway
     isSafeMode() {
       return runtimeSafeMode;
     },
+    invokeHostCommand,
     async setSafeMode(enabled: boolean) {
       const next = Boolean(enabled);
       if (shuttingDown) return;

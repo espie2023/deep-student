@@ -74,7 +74,7 @@ export function poster(v: Version) {
     body += '<g data-ids="' + e(JSON.stringify(ids)) + '">';
   }
   const share = (lost: number) =>
-    !t.unresolved && t.loss ? '（占比≈' + Math.round((lost * 100) / t.loss) + '%）' : '';
+    t.canShowShare && t.loss ? '（占比≈' + Math.round((lost * 100) / t.loss) + '%）' : '';
   const headerH = 156 + Math.max(0, Math.ceil(v.title.length / 22) - 1) * 56;
   block(0, 0, 1080, headerH, navy, 0);
   block(47, 39, 10, 80, '#b1d994', 5);
@@ -180,11 +180,11 @@ export function poster(v: Version) {
     body += '</g>';
   }
   para(
-    t.unresolved
-      ? '存在待核对事项，暂停占比与提分估算'
-      : t.loss
-        ? '占比按已判题总失分 ' + t.loss + ' 分计算'
-        : '已判部分无失分或暂无判分依据',
+    !t.canShowShare
+      ? t.loss
+        ? '存在待核对分差或冲突，暂停占比与提分估算'
+        : '已判部分无失分或暂无判分依据'
+      : '占比按已判题总失分 ' + t.loss + ' 分计算（覆盖率 ' + t.coverage + '）',
     34,
     blue,
   );
@@ -193,7 +193,7 @@ export function poster(v: Version) {
     const g = gs[0];
     if (g?.lost) para(['考点', '能力', '错因'][i] + ' · ' + g.name + '，涉及 ' + g.ids.join('、') + '。');
   });
-  if (t.loss && !t.unresolved && a.plans.length) {
+  if (t.loss && t.canShowShare && a.plans.length) {
     title('重点突破方向');
     a.plans.slice(0, 3).forEach((p, i) => {
       link(a.rows.filter((r) => p.problem.includes(r.id)).map((r) => r.id));
@@ -205,7 +205,7 @@ export function poster(v: Version) {
     });
     title('提分方案', blue);
     for (const p of a.plans) {
-      para(p.task + '   ·   ' + (t.unresolved ? '待评估' : p.gain || '待评估'), 42, green, 700);
+      para(p.task + '   ·   ' + (!t.canShowShare ? '待评估' : p.gain || '待评估'), 42, green, 700);
       para(p.goal);
     }
     para('预计提分仅供参考，各项不可直接相加。', 34, blue);
@@ -268,6 +268,7 @@ export function html(v: Version) {
             ['依据', r.why],
             ['疑点', r.issue],
             ['方法', r.method],
+            ...(r.knowledgeNote ? [['知识点讲解', r.knowledgeNote]] : []),
           ]
             .map(([k, x]) => '<p><b>' + k + '</b>　' + e(x) + '</p>')
             .join('') +

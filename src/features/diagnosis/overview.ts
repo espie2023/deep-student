@@ -36,7 +36,7 @@ export function dashboard(v: Version) {
   const peak = Math.max(1, ...topics.concat(abilities).map((g) => g.lost));
   const ids = (items: string[]) => 'data-ids="' + esc(JSON.stringify(items)) + '"';
   const share = (n: number) =>
-    t.unresolved || !t.loss ? '' : '<small>（占比≈' + Math.round((n * 100) / t.loss) + '%）</small>';
+    !t.canShowShare || !t.loss ? '' : '<small>（占比≈' + Math.round((n * 100) / t.loss) + '%）</small>';
   function bars(items: typeof topics) {
     const lost = items.filter((g) => g.lost);
     return (
@@ -97,7 +97,7 @@ export function dashboard(v: Version) {
           })
           .join('') +
         '</svg>';
-  const plans = t.loss && !t.unresolved ? a.plans : [];
+  const plans = t.loss && t.canShowShare ? a.plans : [];
   return (
     '<div class="overview"><header><div class="hero"><b>' +
     esc(v.title) +
@@ -143,11 +143,11 @@ export function dashboard(v: Version) {
           : '',
       )
       .join('') +
-    (t.unresolved
-      ? '存在待核对事项，请核实后再评估占比。'
-      : t.loss
-        ? '占比按已判失分 ' + t.loss + ' 分计算。'
-        : '暂无失分数据。') +
+    (!t.canShowShare
+      ? t.loss
+        ? '存在待核对分差或冲突，请核实后再评估占比。'
+        : '暂无失分数据。'
+      : '占比按已判失分 ' + t.loss + ' 分计算（覆盖率 ' + t.coverage + '）。') +
     '<br>AI 判卷涉及 ' +
     esc(
       a.rows
@@ -184,7 +184,7 @@ export function dashboard(v: Version) {
               '</td><td>' +
               esc(p.goal) +
               '</td><td>' +
-              esc(t.unresolved ? '待评估' : p.gain || '待评估') +
+              esc(!t.canShowShare ? '待评估' : p.gain || '待评估') +
               '</td></tr>',
           )
           .join('') +

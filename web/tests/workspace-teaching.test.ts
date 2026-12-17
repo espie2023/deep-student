@@ -635,25 +635,39 @@ describe('Phase 2: Teaching Loop Acceptance Suite (A02 - A09)', () => {
 });
 
 
-it('diagnosis: owner-only originals, live teacher shares, revocation and deletion', async () => {
+it('diagnosis: decoupled pages, read-only shared originals, revocation and deletion', async () => {
   const { teachingStore: store, authStore, pMathA, pMathB, pPhys, pStuA } = await setupCampusFixture();
   try {
     expect(authorizeHostCommand('qbank_diagnosis', pStuA).allowed).toBe(false);
     expect(authorizeHostCommand('qbank_diagnosis', pMathA).allowed).toBe(true);
     expect(isQuotaMeteredAiCommand('qbank_diagnosis')).toBe(true);
     const base = new URL('http://localhost/api/teaching/diagnoses');
-    const data = { title: '期中', subjectId: 'subj_math', pages: ['original'], history: ['analysis'] };
+    const data = {
+      title: '期中',
+      subjectId: 'subj_math',
+      pages: [{ hash: 'h1', name: '第 1 页', role: '试卷', rotation: 0 }],
+      history: ['analysis'],
+    };
     const { id } = diagnosisRequest(store, pMathA, 'POST', base, data) as { id: string };
     const url = new URL('?id=' + id, base);
     const read = (principal: typeof pMathA) => diagnosisRequest(store, principal, 'GET', url, {});
-    expect(read(pMathA)).toMatchObject({ mine: true, body: data });
+    expect(read(pMathA)).toMatchObject({
+      mine: true,
+      body: { title: '期中', subjectId: 'subj_math', history: ['analysis'] },
+    });
     expect(() => read(pMathB)).toThrow();
     const share = { resourceType: 'diagnosis', resourceId: id, shareLevel: 'user', targetUserId: pMathB.userId } as const;
     expect(() => store.createResourceShare(pMathB, { ...share, targetUserId: pMathA.userId })).toThrow();
     expect(() => store.createResourceShare(pMathA, { ...share, targetUserId: pPhys.userId })).toThrow();
     const grant = store.createResourceShare(pMathA, share);
-    expect(read(pMathB)).toMatchObject({ mine: false, body: { pages: [], history: ['analysis'] } });
+    // V0.7 Section 7: shared teacher gets read-only access to page refs & analysis, cannot mutate/delete
+    const sharedRead = read(pMathB) as { mine: boolean; body: { pages: Array<{ hash: string; imageUrl?: string }>; history: unknown[] } };
+    expect(sharedRead.mine).toBe(false);
+    expect(sharedRead.body.history).toEqual(['analysis']);
+    expect(sharedRead.body.pages).toHaveLength(1);
+    expect(sharedRead.body.pages[0]!.hash).toBe('h1');
     expect(() => diagnosisRequest(store, pMathB, 'DELETE', url, {})).toThrow();
+    expect(() => diagnosisRequest(store, pMathB, 'POST', url, data)).toThrow();
     expect(() => diagnosisRequest(store, pMathA, 'POST', url, data)).toThrow();
     store.revokeShare(pMathA, grant.id);
     expect(() => read(pMathB)).toThrow();

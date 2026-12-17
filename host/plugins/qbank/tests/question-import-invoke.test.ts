@@ -291,14 +291,31 @@ describe('import_question_bank (host.invoke)', () => {
   });
 });
 
-it('qbank_diagnosis: separate grading prompt, no implicit OCR bypass', async () => {
-  const f = await fixture({ reply: async () => '{"rows":[{"id":"1"}]}' });
+it('qbank_diagnosis: V0.7 multimodal fact extraction, zero-image text analysis, and OCR path rejected', async () => {
+  const f = await fixture({
+    reply: async () => '{"pages":[{"page":1,"roleDetected":"答题卡","studentHint":"","reportedTotal":null,"zones":[],"items":[],"notes":""}]}',
+  });
   try {
-    const text = await f.host.invoke<string>('qbank_diagnosis', {
-      content: JSON.stringify({ request: '第 1 题', photos: ['YWJj'] }),
+    const extractText = await f.host.invoke<string>('qbank_diagnosis', {
+      content: JSON.stringify({
+        action: 'extract_facts',
+        subject: '数学',
+        pages: [{ page: 1, hash: 'h1', name: '卡1', role: '答题卡', imageBase64: 'YWJj' }],
+      }),
     });
-    expect(JSON.parse(text)).toMatchObject({ visual: true, analysis: { rows: [{ id: '1' }] } });
+    expect(JSON.parse(extractText)).toMatchObject({ stage: 'extract_facts', imageCount: 1 });
     expect(f.calls).toHaveLength(1);
+
+    const textOnly = await f.host.invoke<string>('qbank_diagnosis', {
+      content: JSON.stringify({
+        action: 'grade_and_diagnose',
+        payload: { subject: '数学', pageFacts: [] },
+      }),
+    });
+    expect(JSON.parse(textOnly)).toMatchObject({ stage: 'grade_and_diagnose', imageCount: 0 });
+    expect(f.calls).toHaveLength(2);
+
+    // Paddle OCR image path is explicitly rejected in V0.7
     await expect(f.host.invoke('qbank_diagnosis', {
       content: JSON.stringify({ image: 'YWJj' }),
     })).rejects.toThrow();

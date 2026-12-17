@@ -4,7 +4,13 @@
  * Same-Origin CSRF checks on mutations, and live Scope / ReBAC checks in `WorkspaceTeachingStore`.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { diagnosisRequest } from './diagnosis.ts';
+import {
+  diagnosisReadPageImage,
+  diagnosisRequest,
+  diagnosisSwitchTemplate,
+  diagnosisUploadPages,
+} from './diagnosis.ts';
+import { DiagnosisTaskManager, type RunDiagnosisInput } from './diagnosis-runner.ts';
 import { isSameOriginRequest } from '../auth.ts';
 import { resolveRequestPrincipal, type WorkspaceAuthHttpContext } from '../workspace-auth/http-routes.ts';
 import { hasScope } from '../workspace-auth/scopes.ts';
@@ -25,6 +31,7 @@ import type {
 export interface WorkspaceTeachingHttpContext {
   readonly teachingStore: WorkspaceTeachingStore;
   readonly authCtx: WorkspaceAuthHttpContext;
+  readonly diagnosisTasks?: DiagnosisTaskManager;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -90,7 +97,78 @@ export async function handleWorkspaceTeachingHttp(
     if (pathname === '/api/teaching/diagnoses') {
       if (!hasScope(principal, 'qbank:item:manage:own') && !hasScope(principal, 'admin:org:manage')) throw new TeachingError(403, '仅教师或管理员可使用学情诊断');
       const body = method === 'POST' ? await readJsonBody(req, 48 * 1024 * 1024) : {};
-      sendJson(res, 200, diagnosisRequest(teachingStore, principal, method, url, body));
+      sendJson(
+        res,
+        200,
+        diagnosisRequest(teachingStore, principal, method, url, body, (diagId) =>
+          ctx.diagnosisTasks?.getJob(diagId) ?? null,
+        ),
+      );
+      return true;
+    }
+    if (pathname === '/api/teaching/diagnoses/pages' && method === 'POST') {
+      if (!hasScope(principal, 'qbank:item:manage:own') && !hasScope(principal, 'admin:org:manage')) throw new TeachingError(403, '仅教师或管理员可使用学情诊断');
+      const diagId = url.searchParams.get('id') ?? '';
+      if (!diagId) throw new TeachingError(400, '缺少诊断记录 ID');
+      const body = await readJsonBody(req, 64 * 1024 * 1024);
+      const pages = Array.isArray(body.pages) ? body.pages : [];
+      sendJson(res, 200, diagnosisUploadPages(teachingStore, principal, diagId, pages as Parameters<typeof diagnosisUploadPages>[3]));
+      return true;
+    }
+    if (pathname === '/api/teaching/diagnoses/page' && method === 'GET') {
+      if (!hasScope(principal, 'qbank:item:manage:own') && !hasScope(principal, 'admin:org:manage')) throw new TeachingError(403, '仅教师或管理员可使用学情诊断');
+      const diagId = url.searchParams.get('id') ?? '';
+      const pageHash = url.searchParams.get('hash') ?? '';
+      if (!diagId || !pageHash) throw new TeachingError(400, '缺少页面标识');
+      const img = diagnosisReadPageImage(teachingStore, principal, diagId, pageHash);
+      res.writeHead(200, {
+        'Content-Type': img.mime,
+        'Content-Length': String(img.buffer.byteLength),
+        'Cache-Control': 'private, max-age=3600',
+      });
+      res.end(img.buffer);
+      return true;
+    }
+    if (pathname === '/api/teaching/diagnoses/template' && method === 'POST') {
+      if (!hasScope(principal, 'qbank:item:manage:own') && !hasScope(principal, 'admin:org:manage')) throw new TeachingError(403, '仅教师或管理员可使用学情诊断');
+      const diagId = url.searchParams.get('id') ?? '';
+      if (!diagId) throw new TeachingError(400, '缺少诊断记录 ID');
+      const body = await readJsonBody(req);
+      sendJson(
+        res,
+        200,
+        diagnosisSwitchTemplate(teachingStore, principal, diagId, {
+          ...(typeof body.template === 'string' ? { template: body.template } : {}),
+          ...(typeof body.png === 'boolean' ? { png: body.png } : {}),
+          ...(typeof body.html === 'boolean' ? { html: body.html } : {}),
+          ...(typeof body.versionIndex === 'number' ? { versionIndex: body.versionIndex } : {}),
+        }),
+      );
+      return true;
+    }
+    if (pathname === '/api/teaching/diagnoses/run' && method === 'POST') {
+      if (!hasScope(principal, 'qbank:item:manage:own') && !hasScope(principal, 'admin:org:manage')) throw new TeachingError(403, '仅教师或管理员可使用学情诊断');
+      if (!ctx.diagnosisTasks) throw new TeachingError(503, '后台诊断任务服务未初始化');
+      const diagId = url.searchParams.get('id') ?? '';
+      if (!diagId) throw new TeachingError(400, '缺少诊断记录 ID');
+      const body = await readJsonBody(req, 4 * 1024 * 1024);
+      const job = ctx.diagnosisTasks.start(diagId, principal, body as RunDiagnosisInput);
+      sendJson(res, 202, { job });
+      return true;
+    }
+    if (pathname === '/api/teaching/diagnoses/job' && method === 'GET') {
+      if (!hasScope(principal, 'qbank:item:manage:own') && !hasScope(principal, 'admin:org:manage')) throw new TeachingError(403, '仅教师或管理员可使用学情诊断');
+      const diagId = url.searchParams.get('id') ?? '';
+      if (!diagId) throw new TeachingError(400, '缺少诊断记录 ID');
+      sendJson(res, 200, { job: ctx.diagnosisTasks?.getJob(diagId) ?? null });
+      return true;
+    }
+    if (pathname === '/api/teaching/diagnoses/cancel' && method === 'POST') {
+      if (!hasScope(principal, 'qbank:item:manage:own') && !hasScope(principal, 'admin:org:manage')) throw new TeachingError(403, '仅教师或管理员可使用学情诊断');
+      const diagId = url.searchParams.get('id') ?? '';
+      if (!diagId) throw new TeachingError(400, '缺少诊断记录 ID');
+      const job = ctx.diagnosisTasks?.cancel(diagId, principal) ?? null;
+      sendJson(res, 200, { job });
       return true;
     }
     // ------------------------------------------------------------------ Context & Directory

@@ -40,6 +40,7 @@ import {
 import { LocalIdentityProvider } from './workspace-auth/provider.ts';
 import { WorkspaceAuthStore } from './workspace-auth/store.ts';
 import { handleWorkspaceTeachingHttp } from './workspace-teaching/http-routes.ts';
+import { DiagnosisTaskManager } from './workspace-teaching/diagnosis-runner.ts';
 import { WorkspaceTeachingStore } from './workspace-teaching/store.ts';
 import { createTenantIsolationHook } from './workspace-teaching/tenant-isolation.ts';
 import { setGlobalCommandTenantHook } from '../../host/kernel/commands.ts';
@@ -761,9 +762,13 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       teachingStore.handleTeachingLinkRevoked(schoolId, teacherId, studentId, subjectId);
     },
   };
+  const diagnosisTasks = new DiagnosisTaskManager(teachingStore, (cmd, args, principal) =>
+    gateway.invokeHostCommand(cmd, args, principal),
+  );
   const workspaceTeachingCtx = {
     teachingStore,
     authCtx: workspaceAuthCtx,
+    diagnosisTasks,
   };
 
   let viteServer: Awaited<ReturnType<typeof import('vite').createServer>> | null = null;
