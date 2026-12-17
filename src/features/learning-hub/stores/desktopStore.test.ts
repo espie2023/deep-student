@@ -50,19 +50,23 @@ describe('desktop learning app shortcuts', () => {
     expect(migrated.name).toBe(getPresetAppShortcuts()[0].name);
   });
 
-  it('initializes the desktop with the default desktop icon apps (handout, exam, files)', () => {
+  it('initializes the desktop with the default desktop icon apps (handout, exam, diagnosis)', () => {
     useDesktopStore.getState().initDefaultShortcuts();
 
     const shortcuts = useDesktopStore.getState().shortcuts;
-    expect(shortcuts.map((shortcut) => shortcut.target.appType)).toEqual([
+    expect(shortcuts.map((shortcut) => shortcut.target.workbenchAppId)).toEqual([
+      'handout-studio',
+      'exam',
+      'diagnosis',
+    ]);
+    expect(shortcuts.slice(0, 2).map((shortcut) => shortcut.target.appType)).toEqual([
       'handout',
       'exam',
-      'materials',
     ]);
     expect(useDesktopStore.getState().appliedDefaultAppIds).toEqual([
       'handout-studio',
       'exam',
-      'files',
+      'diagnosis',
     ]);
     expect(shortcuts.every((shortcut) => shortcut.target.action === 'list')).toBe(true);
   });
@@ -71,14 +75,14 @@ describe('desktop learning app shortcuts', () => {
     useDesktopStore.getState().initDefaultShortcuts();
     useDesktopStore.getState().addResourceShortcut('note_1', '期中复习笔记', 'note');
 
-    // Admin adds `chat` and removes `files`
+    // Admin adds `chat` and removes `diagnosis`
     useDesktopStore.getState().syncAdminDefaultDesktopApps(
       ['handout-studio', 'exam', 'chat'],
       (id) => (id === 'chat' ? 'AI 对话' : id),
     );
 
     const shortcuts = useDesktopStore.getState().shortcuts;
-    expect(shortcuts.some((s) => s.target.appType === 'materials')).toBe(false);
+    expect(shortcuts.some((s) => s.target.workbenchAppId === 'diagnosis')).toBe(false);
     expect(shortcuts.some((s) => s.target.appType === 'handout')).toBe(true);
     expect(shortcuts.some((s) => s.target.appType === 'exam')).toBe(true);
     expect(shortcuts.some((s) => s.target.workbenchAppId === 'chat' && s.name === 'AI 对话')).toBe(true);

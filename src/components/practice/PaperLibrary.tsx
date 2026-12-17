@@ -25,8 +25,8 @@ const PaperGenerator = lazy(() => import('./PaperGenerator'));
 interface Props {
   examId: string;
   readOnly?: boolean;
-  onStartPaper: (paper: GeneratedPaper) => void;
-  onOpenPractice: (id: string, submitted: boolean) => void;
+  onStartPaper?: (paper: GeneratedPaper) => void;
+  onOpenPractice?: (id: string, submitted: boolean) => void;
 }
 export default function PaperLibrary({ examId, readOnly, onStartPaper, onOpenPractice }: Props) {
   const { t } = useTranslation('practice');
@@ -112,8 +112,13 @@ export default function PaperLibrary({ examId, readOnly, onStartPaper, onOpenPra
           {selected?.title ?? t('batch.papers')}
         </h3>
         {!readOnly && !creating && (
-          <DsButton size="sm" variant="outline" onClick={() => setCreating(true)}>
-            <Plus size={16} />
+          <DsButton
+            size="sm"
+            variant="primary"
+            className="!border-primary !bg-primary px-3.5 !text-primary-foreground shadow-sm hover:!bg-primary/90 hover:!text-primary-foreground active:!bg-primary/80"
+            onClick={() => setCreating(true)}
+          >
+            <Plus size={16} weight="bold" />
             {t('paper.generate')}
           </DsButton>
         )}
@@ -138,7 +143,7 @@ export default function PaperLibrary({ examId, readOnly, onStartPaper, onOpenPra
       ) : selected ? (
         <>
           <div className="flex flex-wrap items-center gap-3 border-b border-border/35 pb-3">
-            {!readOnly && (
+            {!readOnly && onStartPaper && (
               <DsButton size="sm" onClick={() => onStartPaper(selected)}>
                 <Play size={16} />
                 {t('batch.start')}
@@ -196,7 +201,9 @@ export default function PaperLibrary({ examId, readOnly, onStartPaper, onOpenPra
               讲义排版
             </DsButton>
           </div>
-          <PracticeRecords scopeId={examId} paperId={selected.id} onOpen={onOpenPractice} readOnly={readOnly} />
+          {onOpenPractice && (
+            <PracticeRecords scopeId={examId} paperId={selected.id} onOpen={onOpenPractice} readOnly={readOnly} />
+          )}
           <div className="mx-auto max-w-3xl divide-y divide-border/35">
             {selected.questions.map((q, index) => (
               <section key={q.id} className="space-y-3 py-5">
@@ -225,9 +232,20 @@ export default function PaperLibrary({ examId, readOnly, onStartPaper, onOpenPra
       ) : (
         <>
           {!papers.length && (
-            <div className="py-12 text-center text-sm text-muted-foreground">
-              <FileText size={28} className="mx-auto mb-3 opacity-40" />
-              {t('batch.noPapers')}
+            <div className="flex flex-col items-center justify-center gap-3 py-12 text-center text-sm text-muted-foreground">
+              <FileText size={28} className="opacity-40" />
+              <span>{t('batch.noPapers')}</span>
+              {!readOnly && (
+                <DsButton
+                  size="sm"
+                  variant="primary"
+                  className="!border-primary !bg-primary px-4 !text-primary-foreground shadow-sm hover:!bg-primary/90 hover:!text-primary-foreground active:!bg-primary/80"
+                  onClick={() => setCreating(true)}
+                >
+                  <Plus size={16} weight="bold" />
+                  {t('paper.generate')}
+                </DsButton>
+              )}
             </div>
           )}
           <div className="space-y-2">
@@ -285,10 +303,12 @@ export default function PaperLibrary({ examId, readOnly, onStartPaper, onOpenPra
                         {paper.questions.length} {t('paper.questions')} ·{' '}
                         {new Date(paper.created_at).toLocaleString()}
                       </p>
-                    <p className="font-mono text-xs tabular-nums text-muted-foreground">{records.some(r => r.paper_id === paper.id && r.status === 'draft') ? t('batch.inProgress') : records.some(r => r.paper_id === paper.id) ? t('batch.viewResult') : t('batch.notStarted')}{(() => {
-                      const latest = records.filter(r => r.paper_id === paper.id && r.status !== 'draft').sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
-                      return latest ? ` · ${t('batch.lastResult', { correct: latest.correct_count, total: latest.question_count })}` : '';
-                    })()}</p>
+                    {onOpenPractice && (
+                      <p className="font-mono text-xs tabular-nums text-muted-foreground">{records.some(r => r.paper_id === paper.id && r.status === 'draft') ? t('batch.inProgress') : records.some(r => r.paper_id === paper.id) ? t('batch.viewResult') : t('batch.notStarted')}{(() => {
+                        const latest = records.filter(r => r.paper_id === paper.id && r.status !== 'draft').sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
+                        return latest ? ` · ${t('batch.lastResult', { correct: latest.correct_count, total: latest.question_count })}` : '';
+                      })()}</p>
+                    )}
                     </>
                   )}
                 </div>

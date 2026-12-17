@@ -97,6 +97,7 @@ export const SharedCategoryTabs: React.FC<SharedCategoryTabsProps> = ({
 export interface SharedResourceListPanelProps {
   resourceType?: ShareableResourceType;
   category: Exclude<ResourceCategoryKey, 'mine'>;
+  searchQuery?: string;
   onOpenResource?: (share: EnrichedResourceShareItem) => void;
   onCopyResource?: (share: EnrichedResourceShareItem) => void;
   onCopied?: (share: EnrichedResourceShareItem) => void;
@@ -105,6 +106,7 @@ export interface SharedResourceListPanelProps {
 export const SharedResourceListPanel: React.FC<SharedResourceListPanelProps> = ({
   resourceType,
   category,
+  searchQuery = '',
   onOpenResource,
   onCopyResource,
   onCopied,
@@ -151,12 +153,22 @@ export const SharedResourceListPanel: React.FC<SharedResourceListPanelProps> = (
     void load();
   }, [load]);
 
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (i) =>
+        (i.resourceTitle || i.resourceId).toLowerCase().includes(q) ||
+        (i.granterName || '').toLowerCase().includes(q),
+    );
+  }, [items, searchQuery]);
+
   const groupedByClass = useMemo(() => {
     if (category !== 'class') return null;
-    const directClass = items.filter((i) => i.shareLevel === 'class');
-    const subjectGrade = items.filter((i) => i.shareLevel === 'subject_grade');
+    const directClass = filteredItems.filter((i) => i.shareLevel === 'class');
+    const subjectGrade = filteredItems.filter((i) => i.shareLevel === 'subject_grade');
     return { directClass, subjectGrade };
-  }, [category, items]);
+  }, [category, filteredItems]);
 
   if (loading) {
     return <div className="p-6 text-center text-xs text-muted-foreground">正在加载共享内容...</div>;
@@ -168,12 +180,13 @@ export const SharedResourceListPanel: React.FC<SharedResourceListPanelProps> = (
       </div>
     );
   }
-  if (items.length === 0) {
+  if (filteredItems.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-border p-10 text-center text-xs text-muted-foreground">
         <span>
-          暂无{category === 'class' ? '班级或同科' : category === 'school' ? '学校' : '同科教师'}共享的
-          {resourceType ? RESOURCE_TYPE_LABELS[resourceType] : '资料'}
+          {searchQuery.trim()
+            ? '未找到匹配的共享内容'
+            : `暂无${category === 'class' ? '班级或同科' : category === 'school' ? '学校' : '同科教师'}共享的${resourceType ? RESOURCE_TYPE_LABELS[resourceType] : '资料'}`}
         </span>
       </div>
     );
@@ -251,5 +264,5 @@ export const SharedResourceListPanel: React.FC<SharedResourceListPanelProps> = (
     );
   }
 
-  return <div className="space-y-2">{items.map(renderCard)}</div>;
+  return <div className="space-y-2">{filteredItems.map(renderCard)}</div>;
 };

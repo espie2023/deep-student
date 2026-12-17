@@ -37,6 +37,7 @@ export interface TeacherQuestionRecord {
 
 export type ShareableResourceType =
   | 'diagnosis'
+  | 'diagnosis_folder'
   | 'question'
   | 'exam'
   | 'exam_sheet'
@@ -74,8 +75,91 @@ export interface EnrichedResourceShareRecord extends ResourceShareRecord {
   readonly targetClassName: string | null;
   readonly targetSubjectName: string | null;
   readonly targetGradeName: string | null;
+  readonly targetFolderId: string | null;
+  readonly targetFolderName: string | null;
   /** Unified UI category bucket: 'class' (class + subject_grade), 'school', or 'teacher' (targeted user). */
   readonly category: 'class' | 'school' | 'teacher';
+}
+
+export type QbankFolderScope = 'personal' | 'school' | 'subject';
+
+export interface QbankFolderRecord {
+  readonly id: string;
+  readonly schoolId: string;
+  readonly scope: QbankFolderScope;
+  readonly ownerId: string;
+  readonly ownerName: string;
+  readonly parentId: string | null;
+  readonly subjectId: string | null;
+  readonly subjectName: string | null;
+  readonly name: string;
+  readonly sortOrder: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly shareCount?: number;
+}
+
+export interface QbankFolderExamEntry {
+  readonly examId: string;
+  readonly examTitle: string;
+  readonly folderId: string | null;
+  readonly ownerId: string;
+  readonly ownerName: string;
+  readonly updatedAt: string;
+}
+
+export interface QbankWorkspaceDirectoryPayload {
+  readonly personalFolders: QbankFolderRecord[];
+  readonly publicSchoolFolders: QbankFolderRecord[];
+  readonly publicSubjectFolders: QbankFolderRecord[];
+  readonly itemFolderMap: Record<string, string | null>;
+  readonly ownerNamesByExamId: Record<string, string>;
+  readonly myShares: EnrichedResourceShareRecord[];
+  readonly receivedExamShares: EnrichedResourceShareRecord[];
+  readonly receivedFolderShares: EnrichedResourceShareRecord[];
+  readonly canManagePublicFolders: boolean;
+}
+
+export interface SharedFolderContentsPayload {
+  readonly folder: QbankFolderRecord;
+  readonly breadcrumbs: Array<{ id: string; name: string }>;
+  readonly subfolders: QbankFolderRecord[];
+  readonly exams: QbankFolderExamEntry[];
+  readonly grantShare: EnrichedResourceShareRecord | null;
+}
+
+export interface DiagnosisFolderItemEntry {
+  readonly diagnosisId: string;
+  readonly title: string;
+  readonly status: string;
+  readonly subject: string;
+  readonly grade: string;
+  readonly student: string;
+  readonly exam: string;
+  readonly folderId: string | null;
+  readonly ownerId: string;
+  readonly ownerName: string;
+  readonly updatedAt: string;
+}
+
+export interface DiagnosisWorkspaceDirectoryPayload {
+  readonly personalFolders: QbankFolderRecord[];
+  readonly publicSchoolFolders: QbankFolderRecord[];
+  readonly publicSubjectFolders: QbankFolderRecord[];
+  readonly itemFolderMap: Record<string, string | null>;
+  readonly ownerNamesByDiagnosisId: Record<string, string>;
+  readonly myShares: EnrichedResourceShareRecord[];
+  readonly receivedDiagnosisShares: EnrichedResourceShareRecord[];
+  readonly receivedFolderShares: EnrichedResourceShareRecord[];
+  readonly canManagePublicFolders: boolean;
+}
+
+export interface SharedDiagnosisFolderContentsPayload {
+  readonly folder: QbankFolderRecord;
+  readonly breadcrumbs: Array<{ id: string; name: string }>;
+  readonly subfolders: QbankFolderRecord[];
+  readonly diagnoses: DiagnosisFolderItemEntry[];
+  readonly grantShare: EnrichedResourceShareRecord | null;
 }
 
 export interface AdminAssignmentOverview extends AssignmentRecord {

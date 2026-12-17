@@ -25,7 +25,7 @@ export const DEFAULT_HIDDEN_APP_IDS: readonly string[] = [
 export const DEFAULT_DESKTOP_ICON_APP_IDS: readonly string[] = [
   'handout-studio',
   'exam',
-  'files',
+  'diagnosis',
 ];
 
 /** 不允许被屏蔽的核心应用（防止管理员锁死设置入口） */
@@ -185,7 +185,23 @@ export const useWorkbenchAppConfigStore = create<WorkbenchAppConfigState>()(
     }),
     {
       name: WORKBENCH_APP_CONFIG_STORAGE_KEY,
-      version: 1,
+      version: 2,
+      migrate: (persisted, version) => {
+        if (!persisted || typeof persisted !== 'object') return persisted;
+        const state = persisted as {
+          hiddenAppIds?: unknown;
+          defaultDesktopAppIds?: unknown;
+          updatedAt?: unknown;
+        };
+        // v1 -> v2: 未经管理员/用户自定义的本地缓存同步为最新代码默认桌面应用清单
+        if (version < 2 && !state.updatedAt) {
+          return {
+            ...state,
+            defaultDesktopAppIds: [...DEFAULT_DESKTOP_ICON_APP_IDS],
+          };
+        }
+        return persisted;
+      },
       partialize: (state) => ({
         hiddenAppIds: state.hiddenAppIds,
         defaultDesktopAppIds: state.defaultDesktopAppIds,

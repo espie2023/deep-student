@@ -936,6 +936,21 @@ export class WindowPointerEngine {
       g.pendingPoint = null;
       this.step(point);
     }
+    // 部分浏览器/触控板在快速拖动并立刻松手时，最终坐标可能只落在 pointerup 或
+    // lostpointercapture(buttons=0) 上而缺少尾随 pointermove；若事件自带非零坐标且
+    // 较上一帧有位移，补算一次避免丢尾帧或误判未过武装阈值。
+    const hasEventCoords =
+      Number.isFinite(e.clientX) &&
+      Number.isFinite(e.clientY) &&
+      (e.clientX !== 0 || e.clientY !== 0);
+    if (hasEventCoords && (e.clientX !== g.lastPoint.x || e.clientY !== g.lastPoint.y)) {
+      this.step({
+        x: e.clientX,
+        y: e.clientY,
+        shift: e.shiftKey === true,
+        alt: e.altKey === true,
+      });
+    }
 
     // 未过启动阈值：纯点击，不 commit；通知消费方撤掉壳层抬升
     if (!g.armed) {
@@ -1059,6 +1074,13 @@ export class WindowPointerEngine {
   private handleLostCapture = (e: PointerEvent): void => {
     const g = this.gesture;
     if (!g || e.pointerId !== g.pointerId) return;
+    // macOS Chromium 在快速拖动并立刻松手时，常比 pointerup 早 ~10ms 派发
+    // lostpointercapture（此时 e.buttons === 0，代表主键已松开而非取消手势）。
+    // 按正常松手落位 commit，避免把刚拖完的窗口误回退到起始位置。
+    if (typeof e.buttons === 'number' && e.buttons === 0) {
+      this.handlePointerUp(e);
+      return;
+    }
     this.cancel();
   };
 

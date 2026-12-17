@@ -28,6 +28,7 @@ import type { GradingMode } from '@/api/practiceApi';
 import type { PendingAuthoringDraftView, QbankGenerationTask } from '@/types/qbankGeneration';
 import type { deriveQuestionExcerptMeta } from '../examQuestionInterop';
 import {
+  HIDE_STUDENT_EXAM_VIEWS,
   StatsSummary,
   type PendingDraftNavigation,
   type PendingViewNavigation,
@@ -159,12 +160,17 @@ export const ExamHeaderAndTabs: React.FC<ExamHeaderAndTabsProps> = ({
 
   // 顶部一级入口的激活归属：题库 / 试卷 / 做题(含启动台) / 管理 / 更多(二级视图)
   const activeTopTab: 'list' | 'practice' | 'papers' | 'manage' | 'more' | null =
-    (viewMode === 'list' || viewMode === 'browse') ? 'list'
-      : (viewMode === 'practice' || viewMode === 'launcher') ? 'practice'
+    HIDE_STUDENT_EXAM_VIEWS
+      ? (viewMode === 'manage' || viewMode === 'browse' || viewMode === 'list') ? 'manage'
         : viewMode === 'papers' ? 'papers'
-          : viewMode === 'manage' ? 'manage'
-            : activeSecondaryTab ? 'more'
-              : null;
+          : activeSecondaryTab ? 'more'
+            : null
+      : (viewMode === 'list' || viewMode === 'browse') ? 'list'
+        : (viewMode === 'practice' || viewMode === 'launcher') ? 'practice'
+          : viewMode === 'papers' ? 'papers'
+            : viewMode === 'manage' ? 'manage'
+              : activeSecondaryTab ? 'more'
+                : null;
 
   // 指示器几何测量：布局阶段同步测量避免首帧闪跳；
   // 标签文案（语言/二级视图标题）与容器尺寸变化时重测
@@ -493,22 +499,42 @@ export const ExamHeaderAndTabs: React.FC<ExamHeaderAndTabsProps> = ({
                 }}
               />
             )}
-            <DsButton
-              variant="ghost"
-              size="sm"
-              onClick={() => onRequestViewMode('list')}
-              data-exam-tab=""
-              data-active={activeTopTab === 'list' || undefined}
-              aria-pressed={activeTopTab === 'list'}
-              className={cn(
-                'relative z-[1] min-h-9 sm:min-h-0 px-2.5 sm:px-3 py-1.5 text-sm rounded-lg transition-colors whitespace-nowrap flex-shrink-0 ui-press [@media(pointer:coarse)]:!min-h-[var(--touch-target-size)]',
-                activeTopTab === 'list'
-                  ? 'text-foreground font-medium hover:bg-transparent'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.035]'
-              )}
-            >
-              {t('learningHub:exam.tab.questionBank')}
-            </DsButton>
+            {!HIDE_STUDENT_EXAM_VIEWS && (
+              <DsButton
+                variant="ghost"
+                size="sm"
+                onClick={() => onRequestViewMode('list')}
+                data-exam-tab=""
+                data-active={activeTopTab === 'list' || undefined}
+                aria-pressed={activeTopTab === 'list'}
+                className={cn(
+                  'relative z-[1] min-h-9 sm:min-h-0 px-2.5 sm:px-3 py-1.5 text-sm rounded-lg transition-colors whitespace-nowrap flex-shrink-0 ui-press [@media(pointer:coarse)]:!min-h-[var(--touch-target-size)]',
+                  activeTopTab === 'list'
+                    ? 'text-foreground font-medium hover:bg-transparent'
+                    : 'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.035]'
+                )}
+              >
+                {t('learningHub:exam.tab.questionBank')}
+              </DsButton>
+            )}
+            {HIDE_STUDENT_EXAM_VIEWS && (
+              <DsButton
+                variant="ghost"
+                size="sm"
+                onClick={() => onRequestViewMode('manage')}
+                data-exam-tab=""
+                data-active={activeTopTab === 'manage' || undefined}
+                aria-pressed={activeTopTab === 'manage'}
+                className={cn(
+                  'relative z-[1] min-h-9 sm:min-h-0 px-2.5 sm:px-3 py-1.5 text-sm rounded-lg transition-colors whitespace-nowrap flex-shrink-0 ui-press [@media(pointer:coarse)]:!min-h-[var(--touch-target-size)]',
+                  activeTopTab === 'manage'
+                    ? 'text-foreground font-medium hover:bg-transparent'
+                    : 'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.035]'
+                )}
+              >
+                {t('learningHub:exam.tab.manage')}
+              </DsButton>
+            )}
             <DsButton
               variant="ghost"
               size="sm"
@@ -525,48 +551,52 @@ export const ExamHeaderAndTabs: React.FC<ExamHeaderAndTabsProps> = ({
             >
               {t('practice:batch.papers')}
             </DsButton>
-            <DsButton
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                if (viewMode !== 'practice' && viewMode !== 'launcher') {
-                  onRequestViewMode('launcher');
-                }
-              }}
-              disabled={!hasQuestions}
-              data-exam-tab=""
-              data-active={activeTopTab === 'practice' || undefined}
-              aria-pressed={activeTopTab === 'practice'}
-              className={cn(
-                'relative z-[1] min-h-9 sm:min-h-0 px-2.5 sm:px-3 py-1.5 text-sm rounded-lg transition-colors whitespace-nowrap flex-shrink-0 ui-press [@media(pointer:coarse)]:!min-h-[var(--touch-target-size)]',
-                activeTopTab === 'practice'
-                  ? 'text-foreground font-medium hover:bg-transparent'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.035]',
-                !hasQuestions && 'opacity-50 cursor-not-allowed'
-              )}
-            >
-              {t('learningHub:exam.tab.practice')}
-            </DsButton>
-            <DsButton
-              variant="ghost"
-              size="sm"
-              onClick={() => onRequestViewMode('manage')}
-              disabled={!hasQuestions}
-              data-exam-tab=""
-              data-active={activeTopTab === 'manage' || undefined}
-              aria-pressed={activeTopTab === 'manage'}
-              className={cn(
-                'relative z-[1] min-h-9 sm:min-h-0 px-2.5 sm:px-3 py-1.5 text-sm rounded-lg transition-colors whitespace-nowrap flex-shrink-0 ui-press [@media(pointer:coarse)]:!min-h-[var(--touch-target-size)]',
-                activeTopTab === 'manage'
-                  ? 'text-foreground font-medium hover:bg-transparent'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.035]',
-                !hasQuestions && 'opacity-50 cursor-not-allowed'
-              )}
-            >
-              {t('learningHub:exam.tab.manage')}
-            </DsButton>
+            {!HIDE_STUDENT_EXAM_VIEWS && (
+              <DsButton
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  if (viewMode !== 'practice' && viewMode !== 'launcher') {
+                    onRequestViewMode('launcher');
+                  }
+                }}
+                disabled={!hasQuestions}
+                data-exam-tab=""
+                data-active={activeTopTab === 'practice' || undefined}
+                aria-pressed={activeTopTab === 'practice'}
+                className={cn(
+                  'relative z-[1] min-h-9 sm:min-h-0 px-2.5 sm:px-3 py-1.5 text-sm rounded-lg transition-colors whitespace-nowrap flex-shrink-0 ui-press [@media(pointer:coarse)]:!min-h-[var(--touch-target-size)]',
+                  activeTopTab === 'practice'
+                    ? 'text-foreground font-medium hover:bg-transparent'
+                    : 'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.035]',
+                  !hasQuestions && 'opacity-50 cursor-not-allowed'
+                )}
+              >
+                {t('learningHub:exam.tab.practice')}
+              </DsButton>
+            )}
+            {!HIDE_STUDENT_EXAM_VIEWS && (
+              <DsButton
+                variant="ghost"
+                size="sm"
+                onClick={() => onRequestViewMode('manage')}
+                disabled={!hasQuestions}
+                data-exam-tab=""
+                data-active={activeTopTab === 'manage' || undefined}
+                aria-pressed={activeTopTab === 'manage'}
+                className={cn(
+                  'relative z-[1] min-h-9 sm:min-h-0 px-2.5 sm:px-3 py-1.5 text-sm rounded-lg transition-colors whitespace-nowrap flex-shrink-0 ui-press [@media(pointer:coarse)]:!min-h-[var(--touch-target-size)]',
+                  activeTopTab === 'manage'
+                    ? 'text-foreground font-medium hover:bg-transparent'
+                    : 'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.035]',
+                  !hasQuestions && 'opacity-50 cursor-not-allowed'
+                )}
+              >
+                {t('learningHub:exam.tab.manage')}
+              </DsButton>
+            )}
             {/* 二级视图收纳进「更多」菜单：错题 / 复习 / 收藏 / 知识点 / 统计 */}
-            {hasQuestions && (
+            {hasQuestions && secondaryTabs.length > 0 && (
               <AppMenu>
                 <AppMenuTrigger asChild>
                   <DsButton
@@ -584,7 +614,7 @@ export const ExamHeaderAndTabs: React.FC<ExamHeaderAndTabsProps> = ({
                     )}
                   >
                     {activeSecondaryTab?.label ?? t('learningHub:exam.tab.more')}
-                    {sm2DueCount > 0 && viewMode !== 'sm2' && (
+                    {!HIDE_STUDENT_EXAM_VIEWS && sm2DueCount > 0 && viewMode !== 'sm2' && (
                       <span
                         className="min-w-[18px] rounded-full bg-foreground/[0.06] px-1.5 py-px text-center font-mono text-2xs font-medium tabular-nums text-warning"
                         aria-hidden="true"
@@ -676,7 +706,7 @@ export const ExamHeaderAndTabs: React.FC<ExamHeaderAndTabsProps> = ({
           {/* 右侧：统计摘要 + 导出 + 添加题目菜单（整卷练习激活时隐藏右侧二级操作噪点） */}
           {!(viewMode === 'practice' && gradingMode === 'on_submit') && (
             <div className="flex items-center gap-1.5 flex-shrink-0">
-              {hasQuestions && stats && <StatsSummary stats={stats} />}
+              {!HIDE_STUDENT_EXAM_VIEWS && hasQuestions && stats && <StatsSummary stats={stats} />}
               {!isSmallScreen &&
                 (viewMode === 'practice' || viewMode === 'browse') &&
                 activeDragQuestion &&

@@ -99,7 +99,7 @@ export type RevisionPatch = {
   topic?: string;
   markMeaning?: string;
   confirmOk?: boolean;
-  source: '教师就地修订' | '教师补充说明';
+  source: string;
   note?: string;
   ambiguous?: string;
 };
@@ -163,7 +163,7 @@ export type Row = {
   revised?: boolean;
 };
 
-export type Plan = { task: string; problem: string; goal: string; gain: string };
+export type Plan = { task: string; tag?: string; problem: string; method?: string; goal: string; gain: string };
 
 export type Analysis = {
   reported: number | null;
@@ -257,6 +257,18 @@ export function cardNumber(value: string) {
 
 export function visibleMark(value: string) {
   return /^(对|错|正确|错误)$/.test(value.trim()) ? '未提供具体卷面标记' : value;
+}
+
+/** Infer initial page role from filename; combined files (e.g. "试卷及答题卡.pdf") defer to per-page VLM detection. */
+export function guessRoleFromFileName(fileName: string): string {
+  const hasCard = /答题卡|卡/.test(fileName);
+  const hasExam = /试卷|问卷|试题|卷/.test(fileName);
+  const hasKey = /答案|解析|评分/.test(fileName);
+  const matchCount = Number(hasCard) + Number(hasExam) + Number(hasKey);
+  if (matchCount !== 1) return '自动识别';
+  if (hasCard) return '答题卡';
+  if (hasKey) return '答案与批改';
+  return '试卷';
 }
 
 /** Normalize question IDs across exam sheets and answer cards (e.g. "第 7 题" / "7." / "７、" -> "7"). */
@@ -420,8 +432,9 @@ export function restoreItemScoreFromMarks(
   // Deduction-style exam: checkmarks only, zero crosses/slashes/deductions => full score by teacher's original mark
   // Safeguard: NEVER auto-grant full score if any check mark looks ambiguous/digit-like (e.g. "形似8"/"疑为")
   // or if the student answer itself indicates blank/missing sub-questions!
+  // Avoid matching bare digits inside quoted student answers (e.g. "2.8 V") or "无扣分".
   const hasAmbiguousMark = checks.some((m) =>
-    /形似|疑为|疑似|数字|不确定|或|8|9|扣/.test(`${m.raw} ${m.note ?? ''}`),
+    /形似|疑为|疑似|不确定|或为数字|像[489]|连笔[-−]?[489]|疑是扣/.test(`${m.raw} ${m.note ?? ''}`),
   );
   if (
     checks.length > 0 &&
@@ -473,17 +486,30 @@ export function reconcileLocalMarks(
   const zones: ExtractedZone[] = [];
 
   // Detect whether this diagnosis has formal Answer Card pages (`答题卡`).
-  // When a formal Answer Card exists, Exam Sheet (`试卷`) pages supply stems/max/reportedTotal/keys,
+  // When a formal Answer Card exists, Exam Sheet (`试卷`/`问卷`) pages supply stems/max/reportedTotal/keys,
   // while Answer Card pages are strictly authoritative for student answers, blank states, marks, and zones
   // (preventing post-exam red-pen corrections on the exam sheet from contaminating answer-card grading!).
+  // Guard against combined PDFs (e.g. "试卷及答题卡.pdf") where older cached pages had roleDetected="答题卡"
+  // despite page notes clearly identifying the page as a printed question sheet ("学科问卷第X页").
+  const looksLikeQuestionPaperOnly = (pf: PageFacts) => {
+    if (pf.roleDetected === '试卷' || (/试卷|问卷/.test(pf.roleDetected) && !/答题卡/.test(pf.roleDetected))) {
+      return true;
+    }
+    const cleanedNotes = (pf.notes ?? '').replace(/问卷答题卡/g, '答题卡');
+    return (
+      /(?:学科)?(?:问卷|试卷)\s*第?\s*\d+\s*页|本页为[^。；\n]*(?:问卷|试卷)/.test(cleanedNotes) &&
+      !/答题卡/.test(cleanedNotes)
+    );
+  };
   const isFormalCardPage = (pf: PageFacts) =>
-    pf.roleDetected === '答题卡' || /答题卡/.test(pf.roleDetected);
-  const isExamSheetPage = (pf: PageFacts) =>
-    pf.roleDetected === '试卷' || (/试卷/.test(pf.roleDetected) && !/答题卡/.test(pf.roleDetected));
+    !looksLikeQuestionPaperOnly(pf) && (pf.roleDetected === '答题卡' || /答题卡/.test(pf.roleDetected));
+  const isExamSheetPage = (pf: PageFacts) => looksLikeQuestionPaperOnly(pf);
   const hasFormalAnswerCard = pageFacts.some(isFormalCardPage);
 
   // Extract max-score metadata zones from exam sheets separately so they propagate `max` without injecting exam-sheet grading noise
   const maxOnlyZones: ExtractedZone[] = [];
+  let lastMajorNumericId: number | null = null;
+  const isOrphanContinuationZone = (name: string) => /延续|缺主项|续接|无主/.test(name || '');
 
   for (const pf of pageFacts) {
     if (reportedTotal === null && pf.reportedTotal !== null && Number.isFinite(pf.reportedTotal)) {
@@ -491,8 +517,13 @@ export function reconcileLocalMarks(
     }
     const pageIsCard = isFormalCardPage(pf) || (!hasFormalAnswerCard && /作答/.test(pf.roleDetected));
     const pageIsExamOnly = hasFormalAnswerCard && isExamSheetPage(pf);
+    const orphanZoneIds = new Set<string>();
 
     for (const z of pf.zones ?? []) {
+      if (isOrphanContinuationZone(z.name)) {
+        for (const zid of z.ids ?? []) orphanZoneIds.add(normalizeQuestionId(zid));
+        continue;
+      }
       if (pageIsExamOnly) maxOnlyZones.push(z);
       else zones.push(z);
     }
@@ -500,7 +531,55 @@ export function reconcileLocalMarks(
     for (const item of pf.items ?? []) {
       const id = normalizeQuestionId(item.id);
       if (!id) continue;
+      const numericId = /^\d+$/.test(id) ? Number(id) : null;
       const existing = itemById.get(id);
+
+      // Guard against cross-column / cross-page sub-question continuations (e.g. Q14's (6)(7)(8)
+      // extracted as bare ids "6","7","8" colliding with MC/fill Q6, Q7, Q8 from page 1!).
+      const hasMatchingSubLabel = (item.marks ?? []).some(
+        (m) => (m.subLabel ?? '').replace(/[()（）\s]/g, '') === id,
+      );
+      const isOrphanSubContinuation =
+        !pageIsExamOnly &&
+        numericId !== null &&
+        lastMajorNumericId !== null &&
+        numericId < lastMajorNumericId &&
+        Boolean(existing?.fromCard) &&
+        (orphanZoneIds.has(id) ||
+          hasMatchingSubLabel ||
+          ((item.max === null || item.max <= 0) && Boolean(existing?.max && existing.max > 0)));
+
+      if (isOrphanSubContinuation) {
+        const parent = itemById.get(String(lastMajorNumericId));
+        if (parent) {
+          if (!parent.pages.includes(pf.page)) parent.pages.push(pf.page);
+          const subPrefix = `(${id})`;
+          const subAns = str(item.studentAnswer).trim();
+          if (subAns && !parent.studentAnswer.includes(subPrefix)) {
+            parent.studentAnswer = parent.studentAnswer
+              ? `${parent.studentAnswer}；${subPrefix}${subAns}`
+              : `${subPrefix}${subAns}`;
+            if (parent.answerState === '缺失' || parent.answerState === '空白') {
+              parent.answerState = item.answerState;
+            }
+          }
+          for (const mk of item.marks ?? []) {
+            parent.marks.push({
+              ...mk,
+              scope: 'subquestion',
+              subLabel: mk.subLabel?.trim() || subPrefix,
+            });
+          }
+        }
+        continue;
+      }
+
+      if (!pageIsExamOnly && numericId !== null && !orphanZoneIds.has(id)) {
+        if (lastMajorNumericId === null || numericId > lastMajorNumericId) {
+          lastMajorNumericId = numericId;
+        }
+      }
+
       if (!existing) {
         itemById.set(id, {
           ...item,
@@ -514,11 +593,25 @@ export function reconcileLocalMarks(
         });
       } else {
         if (!existing.pages.includes(pf.page)) existing.pages.push(pf.page);
-        if ((existing.max === null || existing.max <= 0) && item.max !== null && item.max > 0) {
+        const existingIsChoice = /选择|单选|多选/.test(existing.type || '');
+        const incomingIsChoice = /选择|单选|多选/.test(item.type || '');
+        const incomingIsSubjective = /解答|材料|综合|计算|作文/.test(item.type || '');
+        if (pageIsCard && !existing.fromCard) {
+          // Authoritative answer-card item overrides mismatched exam-sheet max/type (e.g. exam page 4 mislabeling Q18(2)(3) as Q14 max=12!)
+          if (item.max !== null && item.max > 0) existing.max = item.max;
+          if (item.type) existing.type = item.type;
+        } else if (
+          (existing.max === null || existing.max <= 0) &&
+          item.max !== null &&
+          item.max > 0 &&
+          !(pageIsExamOnly && existingIsChoice && incomingIsSubjective)
+        ) {
           existing.max = item.max;
         }
         if (!existing.cardId && item.cardId) existing.cardId = item.cardId;
-        if (!existing.stemSummary && item.stemSummary) existing.stemSummary = item.stemSummary;
+        if (!existing.stemSummary && item.stemSummary && !(pageIsExamOnly && existingIsChoice && incomingIsSubjective)) {
+          existing.stemSummary = item.stemSummary;
+        }
         if (!existing.keyText && item.keyText) {
           existing.keyText = item.keyText;
           existing.keyPage = item.keyPage ?? pf.page;
@@ -533,6 +626,9 @@ export function reconcileLocalMarks(
             existing.fromCard = existing.fromCard || pageIsCard;
           }
           existing.marks = [...existing.marks, ...(item.marks ?? [])];
+        }
+        if (incomingIsChoice && !existingIsChoice && pageIsCard) {
+          existing.type = item.type;
         }
       }
     }
@@ -609,10 +705,57 @@ export function reconcileLocalMarks(
     }
 
     const absGroupDed = z.groupDeduction !== null ? Math.abs(z.groupDeduction) : null;
-    if (absGroupDed !== null && (z.gradingStyle === 'only_wrong' || z.gradingStyle === 'deduction' || wrongIds.length > 0)) {
+    if (absGroupDed !== null && (z.gradingStyle === 'only_wrong' || z.gradingStyle === 'deduction' || z.gradingStyle === 'mixed' || wrongIds.length > 0)) {
       const members = ids.map((id) => itemById.get(id)).filter((x): x is ExtractedItem & { pages: number[] } => !!x);
       const allHaveMax = members.length === ids.length && members.every((m) => m.max !== null && m.max > 0);
       const wrongInside = wrongIds.every((id) => ids.includes(id));
+
+      // First: check if member items carry explicit per-item marks (e.g. multi-blank fill-in-the-blank: Q8 ✓✓, Q9 ✓✓ -1, Q10 ✓✓ with groupDeduction=1)
+      if (allHaveMax && members.some((m) => (m.marks ?? []).some((mk) => mk.kind === 'deduction' || mk.kind === 'check' || mk.kind === 'score'))) {
+        const perItemRestored = members.map((m) => {
+          const ansText = str(m.studentAnswer);
+          const hasBlankSub = m.answerState !== '已作答' || /未作答|未填写|没有写出|空白/.test(ansText);
+          return {
+            m,
+            r: restoreItemScoreFromMarks(m.max, m.marks ?? [], {
+              examUsesDeduction,
+              answerComplete: !hasBlankSub,
+            }),
+          };
+        });
+        const allResolvedCleanly = perItemRestored.every(({ r }) => r.score !== null && !r.issue);
+        const perItemDedSum = allResolvedCleanly
+          ? round(perItemRestored.reduce((s, { m, r }) => s + (m.max! - r.score!), 0))
+          : null;
+        if (allResolvedCleanly && perItemDedSum === absGroupDed) {
+          zoneSummaries.push(
+            `${z.name || '题组'}（第 ${ids[0]}–${ids[ids.length - 1]} 题，第 ${z.page} 页）：逐题原判扣分合计 ${perItemDedSum} 分，与整组扣 ${absGroupDed} 分核验一致`,
+          );
+          for (const { m, r } of perItemRestored) {
+            zoneLockedIds.add(m.id);
+            resolutions.set(m.id, {
+              id: m.id,
+              max: m.max,
+              score: r.score,
+              locked: true,
+              source: r.source || '教师原判',
+              mark: r.markText,
+              why: r.why,
+              issue: '',
+              answer: m.answerState === '空白' ? '未作答' : m.studentAnswer,
+              answerState: m.answerState,
+            });
+          }
+          continue;
+        }
+      }
+
+      // Skip all-or-nothing only_wrong verification for mixed/multi-blank zones when groupDeduction is not a whole-item choice deduction
+      if (z.gradingStyle === 'mixed' && !members.every((m) => /选择|单选|多选|判断/.test(m.type || ''))) {
+        if (z.evidence) zoneSummaries.push(`${z.name || '题组'}（第 ${z.page} 页）：${z.evidence}`);
+        continue;
+      }
+
       const dedSum = allHaveMax
         ? round(members.reduce((s, m) => s + (wrongIds.includes(m.id) ? m.max! : 0), 0))
         : null;
@@ -706,7 +849,7 @@ export function reconcileLocalMarks(
 
   // 3. Apply teacher revisions (highest priority; hard bounds check)
   for (const rev of revisions) {
-    const id = str(rev.id).trim();
+    const id = normalizeQuestionId(rev.id);
     if (!id) continue;
     const prev = resolutions.get(id);
     const item = itemById.get(id);
@@ -743,6 +886,13 @@ export function reconcileLocalMarks(
     }
     const nextScore = rev.score !== undefined ? rev.score : prev?.score ?? null;
     const nextIssue = rev.confirmOk ? '' : nextScore !== null ? '' : prev?.issue || '';
+    const fallbackAnswer =
+      prev?.answer ??
+      (item && item.answerState !== '缺失'
+        ? item.answerState === '空白'
+          ? '未作答'
+          : item.studentAnswer
+        : undefined);
     resolutions.set(id, {
       id,
       max,
@@ -752,7 +902,7 @@ export function reconcileLocalMarks(
       mark: rev.markMeaning || prev?.mark || '',
       why: rev.note || prev?.why || (rev.confirmOk ? '教师已核对确认' : '按教师修订采纳'),
       issue: nextIssue,
-      answer: rev.answer !== undefined ? rev.answer : prev?.answer,
+      answer: rev.answer !== undefined ? rev.answer : fallbackAnswer,
     });
   }
 
@@ -922,7 +1072,9 @@ export function validate(x: any, n: number, visual = true): Analysis {
       .slice(0, 4)
       .map((p) => ({
         task: str(p.task),
+        ...(str(p.tag) ? { tag: str(p.tag) } : {}),
         problem: str(p.problem),
+        ...(str(p.method) ? { method: str(p.method) } : {}),
         goal: str(p.goal),
         gain: str(p.gain),
       })),
@@ -981,6 +1133,22 @@ export function totals(a: Analysis) {
     rate: pct(sum, base),
     coverage: pct(base, full ?? 0),
   };
+}
+
+/**
+ * Determines whether a diagnosis version genuinely requires teacher review (`待核对`)
+ * versus being ready to view/export directly (`已完成`).
+ * Informational notes in `a.issues` do NOT block completion once all questions are cleanly scored & verified.
+ */
+export function needsTeacherReview(a: Analysis): boolean {
+  if (!a.rows.length) return true;
+  if (a.rows.some((r) => Boolean(r.issue?.trim()) || r.score === null || !r.max)) return true;
+  if ((a.aiSubjectiveIds?.length ?? 0) > 0) return true;
+  const t = totals(a);
+  if (t.hasReconciliationConflict) return true;
+  if (!t.complete) return true;
+  if (a.issues.some((w) => /不同学生|分组原判.*待核对|超出满分|歧义/.test(w))) return true;
+  return false;
 }
 
 export function groups(a: Analysis, k: 'topic' | 'ability' | 'cause' | 'type') {

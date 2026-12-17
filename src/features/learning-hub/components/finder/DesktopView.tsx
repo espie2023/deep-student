@@ -11,6 +11,7 @@
  */
 
 import { workbenchBus } from '@/features/workbench/core/workbenchBus';
+import { appRegistry } from '@/features/workbench/core/appRegistry';
 import React, { useCallback, useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { Z_INDEX } from '@/config/zIndex';
@@ -329,8 +330,17 @@ function ShortcutCard({
   onEditCancel: () => void;
 }) {
   const { t } = useTranslation('common');
+  const { t: tWorkbench } = useTranslation(['workbench', 'plugin_manager']);
+  const workbenchAppDef =
+    shortcut.type === 'app' && !shortcut.target.appType && shortcut.target.workbenchAppId
+      ? appRegistry.get(shortcut.target.workbenchAppId)
+      : undefined;
   // 预设快捷方式（未改名）跟随当前界面语言，语言切换时实时更新
-  const displayName = useDesktopShortcutName(shortcut);
+  const rawDisplayName = useDesktopShortcutName(shortcut);
+  const displayName =
+    workbenchAppDef && shortcut.name === shortcut.target.workbenchAppId
+      ? tWorkbench(workbenchAppDef.nameKey, { defaultValue: rawDisplayName })
+      : rawDisplayName;
   const [editName, setEditName] = useState(displayName);
   const Icon = getShortcutIcon(shortcut);
   // 触屏无右键：管理入口（打开/重命名/移除）需要常显「更多」按钮
@@ -399,7 +409,13 @@ function ShortcutCard({
 
       {/* 图标 */}
       <div className="relative">
-        <Icon size={56} />
+        {workbenchAppDef ? (
+          <span className="flex h-[56px] w-[56px] items-center justify-center rounded-2xl bg-card/90 shadow-sm ring-1 ring-border/60 [&>img]:h-10 [&>img]:w-10 [&>svg]:h-8 [&>svg]:w-8">
+            {workbenchAppDef.icon}
+          </span>
+        ) : (
+          <Icon size={56} />
+        )}
         {/* 应用类型标记（仅 app 类型显示） */}
         {shortcut.type === 'app' && shortcut.target.action === 'create' && (
           <div className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-primary flex items-center justify-center">
@@ -644,6 +660,11 @@ export function DesktopView({
             materials: 'allFiles',
           };
           onNavigateQuickAccess(typeToQuickAccess[shortcut.target.appType]);
+        } else if (shortcut.target.workbenchAppId) {
+          workbenchBus.launch({
+            typeId: shortcut.target.workbenchAppId,
+            reason: 'shortcut',
+          });
         }
         break;
 

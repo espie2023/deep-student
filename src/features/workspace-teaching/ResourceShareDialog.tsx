@@ -15,6 +15,7 @@ import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
 import {
   teachingApi,
   type EnrichedResourceShareItem,
+  type QbankFolderItem,
   type ShareableResourceType,
   type ShareLevel,
   type TeachingContext,
@@ -33,6 +34,7 @@ export const RESOURCE_TYPE_LABELS: Record<ShareableResourceType, string> = {
   deck: '闪卡组',
   rubric: '作文量表模板',
   diagnosis: '学情诊断',
+  diagnosis_folder: '学情诊断文件夹',
 };
 
 export const SHARE_LEVEL_LABELS: Record<ShareLevel, string> = {
@@ -84,7 +86,19 @@ export const ResourceShareDialog: React.FC<ResourceShareDialogProps> = ({
   const [targetSubjectId, setTargetSubjectId] = useState('');
   const [targetGradeId, setTargetGradeId] = useState('');
   const [targetUserId, setTargetUserId] = useState('');
-  const [permission, setPermission] = useState<'view' | 'copy' | 'use_in_assignment'>('copy');
+  const [targetFolderId, setTargetFolderId] = useState('');
+  const [publicSchoolFolders, setPublicSchoolFolders] = useState<QbankFolderItem[]>([]);
+  const [publicSubjectFolders, setPublicSubjectFolders] = useState<QbankFolderItem[]>([]);
+  const isDiagnosisResource = resourceType === 'diagnosis' || resourceType === 'diagnosis_folder';
+  const [permission, setPermission] = useState<'view' | 'copy' | 'use_in_assignment'>(
+    isDiagnosisResource ? 'view' : 'copy',
+  );
+
+  useEffect(() => {
+    if (isDiagnosisResource) {
+      setPermission('view');
+    }
+  }, [isDiagnosisResource]);
 
   useEffect(() => {
     if (availableLevels.length > 0 && !availableLevels.includes(shareLevel)) {
@@ -97,12 +111,23 @@ export const ResourceShareDialog: React.FC<ResourceShareDialogProps> = ({
     setLoading(true);
     setError('');
     try {
-      const [contextRes, mySharesRes] = await Promise.all([
+      const isQbankMount = resourceType === 'exam' || resourceType === 'folder';
+      const isDiagnosisMount = resourceType === 'diagnosis' || resourceType === 'diagnosis_folder';
+      const [contextRes, mySharesRes, workspaceDir] = await Promise.all([
         teachingApi.getContext(),
         teachingApi.listMyResourceShares({ resourceType, resourceId }),
+        isQbankMount
+          ? teachingApi.getQbankWorkspaceDirectory().catch(() => null)
+          : isDiagnosisMount
+            ? teachingApi.getDiagnosisWorkspaceDirectory().catch(() => null)
+            : Promise.resolve(null),
       ]);
       setCtx(contextRes);
       setShares(mySharesRes.shares);
+      if (workspaceDir) {
+        setPublicSchoolFolders(workspaceDir.publicSchoolFolders ?? []);
+        setPublicSubjectFolders(workspaceDir.publicSubjectFolders ?? []);
+      }
       if (!targetClassId && contextRes.classes[0]) setTargetClassId(contextRes.classes[0].id);
       if (!targetSubjectId && contextRes.subjects[0]) setTargetSubjectId(String(resourceMeta?.subjectId || contextRes.subjects[0].id));
       if (!targetUserId && contextRes.colleagueTeachers[0]) setTargetUserId(contextRes.colleagueTeachers[0].id);
@@ -125,11 +150,15 @@ export const ResourceShareDialog: React.FC<ResourceShareDialogProps> = ({
     setError('');
     setNotice('');
     try {
+      const mergedMeta: Record<string, unknown> = { ...(resourceMeta ?? {}) };
+      if (targetFolderId && (shareLevel === 'school' || shareLevel === 'subject_grade' || shareLevel === 'user')) {
+        mergedMeta.targetFolderId = targetFolderId;
+      }
       await teachingApi.createResourceShare({
         resourceType,
         resourceId,
         resourceTitle,
-        resourceMeta,
+        resourceMeta: mergedMeta,
         shareLevel,
         targetClassId: shareLevel === 'class' ? targetClassId || null : null,
         targetSubjectId:
@@ -169,6 +198,9 @@ export const ResourceShareDialog: React.FC<ResourceShareDialogProps> = ({
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`共享设置 · ${RESOURCE_TYPE_LABELS[resourceType]}`}
         className="w-full max-w-lg rounded-xl border border-border bg-card text-foreground shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -187,6 +219,13 @@ export const ResourceShareDialog: React.FC<ResourceShareDialogProps> = ({
         </div>
 
         <div className="space-y-4 p-4">
+          {(resourceType === 'folder' || resourceType === 'diagnosis_folder') && (
+            <div className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs text-foreground">
+              {resourceType === 'diagnosis_folder'
+                ? '文件夹级共享支持动态继承：该文件夹及其子文件夹下现有和后续新增的学情诊断，将自动对接收方只读可见。'
+                : '文件夹级共享支持动态继承：该文件夹及其子文件夹下现有和后续新增的题目集，将自动对接收方只读可见。'}
+            </div>
+          )}
           {error && (
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
               {error}
@@ -292,16 +331,64 @@ export const ResourceShareDialog: React.FC<ResourceShareDialogProps> = ({
                 </div>
               )}
 
+              {shareLevel === 'school' && publicSchoolFolders.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                    挂载到学校公共目录（可选）
+                  </label>
+                  <select
+                    value={targetFolderId}
+                    onChange={(e) => setTargetFolderId(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+                  >
+                    <option value="">不挂载（显示在学校共享根目录）</option>
+                    {publicSchoolFolders.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {(shareLevel === 'subject_grade' || shareLevel === 'user') && publicSubjectFolders.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                    挂载到同科公共目录（可选）
+                  </label>
+                  <select
+                    value={targetFolderId}
+                    onChange={(e) => setTargetFolderId(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+                  >
+                    <option value="">不挂载（显示在同科共享根目录）</option>
+                    {publicSubjectFolders
+                      .filter((f) => !targetSubjectId || !f.subjectId || f.subjectId === targetSubjectId)
+                      .map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.subjectName ? `[${f.subjectName}] ` : ''}{f.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+
               <div className="flex items-center justify-between gap-2 pt-1">
-                <select
-                  value={permission}
-                  onChange={(e) => setPermission(e.target.value as 'view' | 'copy' | 'use_in_assignment')}
-                  className="rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
-                >
-                  <option value="view">仅只读查看/练习</option>
-                  <option value="copy">允许复制到个人空间（禁止转授权）</option>
-                  <option value="use_in_assignment">允许选入作业与复制</option>
-                </select>
+                {isDiagnosisResource ? (
+                  <span className="rounded-lg border border-border bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
+                    仅只读查看与导出
+                  </span>
+                ) : (
+                  <select
+                    value={permission}
+                    onChange={(e) => setPermission(e.target.value as 'view' | 'copy' | 'use_in_assignment')}
+                    className="rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+                  >
+                    <option value="view">仅只读查看/练习</option>
+                    <option value="copy">允许复制到个人空间（禁止转授权）</option>
+                    <option value="use_in_assignment">允许选入作业与复制</option>
+                  </select>
+                )}
                 <button
                   type="submit"
                   disabled={submitting}
@@ -337,6 +424,7 @@ export const ResourceShareDialog: React.FC<ResourceShareDialogProps> = ({
                             : s.targetSubjectName
                               ? `· ${s.targetSubjectName}${s.targetGradeName ? ` / ${s.targetGradeName}` : ''}`
                               : '· 全校师生'}
+                        {s.targetFolderName ? ` · 目录：${s.targetFolderName}` : ''}
                       </span>
                     </div>
                     <button

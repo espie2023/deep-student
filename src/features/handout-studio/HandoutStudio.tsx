@@ -85,7 +85,7 @@ export const HandoutStudio: React.FC<HandoutStudioProps> = ({ launchPayload }) =
         </DsButton>
 
         <BookOpenText size={17} weight="duotone" className="shrink-0 text-primary" />
-        <h2 className="truncate text-sm font-medium text-foreground">讲义管理</h2>
+        <h2 className="truncate text-sm font-medium text-foreground">组卷及讲义</h2>
         <span className="hidden rounded-md bg-foreground/[0.04] px-2 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground sm:inline-block">
           {selectedQuestions.length} 题 · {ir.template.name}
         </span>

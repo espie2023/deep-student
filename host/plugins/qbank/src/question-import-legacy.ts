@@ -26,6 +26,7 @@ import {
 } from '../repository/serde-decode.ts';
 import { defaultExamCardBBoxJson } from './exam-card-bbox.ts';
 import { QbankServiceError } from './question-service.ts';
+import { appendImportDateTag } from './classification-tags.ts';
 import type { ImportResult, ImportRun, ImportServiceHost, ProgressSink } from './question-import-service.ts';
 import { toAppError } from './question-import-service.ts';
 import {
@@ -381,7 +382,7 @@ export function jsonToQuestionParams(question: JsonValue, examId: string, cardId
     explanation: getStr(question, 'explanation'),
     question_type: typeText === null ? null : questionTypeOf(typeText),
     difficulty: difficultyText === null ? null : difficultyOf(difficultyText),
-    tags: rawTags === null ? null : rawTags.filter((tag): tag is string => typeof tag === 'string'),
+    tags: appendImportDateTag(rawTags === null ? null : rawTags.filter((tag): tag is string => typeof tag === 'string')),
     source_type: 'imported',
     source_ref: null,
     images: null,

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { AuthPrincipal } from '../workspace-auth/types.ts';
 import { TeachingError, type WorkspaceTeachingStore } from './store.ts';
+import { findInheritedDiagnosisFolderShare } from './diagnosis-folders.ts';
 import { markdown, type Draft, type PageRef } from '../../../src/features/diagnosis/analysis.ts';
 
 export const MAX_DIAGNOSIS_PAGES = 30;
@@ -67,10 +68,11 @@ function getAuthorizedRow(
   const mine = row.owner_id === p.userId;
   if (!mine) {
     if (requireOwner) throw new TeachingError(403, '仅创建者可修改该诊断记录');
-    const shared = store
+    const directlyShared = store
       .listSharedResourcesForUser(p, { resourceType: 'diagnosis' })
       .some((s) => s.resourceId === id && s.granterId === row.owner_id);
-    if (!shared) throw new TeachingError(403, '无权访问该记录');
+    const folderShared = !directlyShared && Boolean(findInheritedDiagnosisFolderShare(store, p, id));
+    if (!directlyShared && !folderShared) throw new TeachingError(403, '无权访问该记录');
   }
   return { row, mine };
 }
@@ -157,6 +159,7 @@ export function diagnosisRequest(
   if (method === 'GET' && !id) {
     const shared = url.searchParams.has('shared');
     const levels = shared ? shares() : [];
+    const usersById = new Map(store.authStore.listUsers(school).map((u) => [u.id, u.displayName]));
     const rows = db
       .prepare(
         "SELECT id,title,owner_id,subject_id,revision,updated_at,json_extract(body,'$.status') AS status,json_extract(body,'$.subject') AS subject,json_extract(body,'$.grade') AS grade,json_extract(body,'$.student') AS student,json_extract(body,'$.exam') AS exam FROM teacher_diagnoses WHERE school_id=? AND owner_id " +
@@ -172,6 +175,9 @@ export function diagnosisRequest(
         {
           id: r.id,
           title: r.title,
+          ownerId: r.owner_id,
+          ownerName: usersById.get(r.owner_id) ?? r.owner_id,
+          subjectId: r.subject_id,
           status: job?.running ? job.stageLabel : r.status,
           subject: r.subject ?? '',
           grade: r.grade ?? '',
@@ -194,6 +200,23 @@ export function diagnosisRequest(
     return { id, revision: row.revision, mine, body };
   }
 
+  if (method === 'PATCH' && id) {
+    const { row } = getAuthorizedRow(store, p, id, true);
+    const nextTitle = typeof data.title === 'string' ? data.title.trim().slice(0, 500) : '';
+    if (!nextTitle) throw new TeachingError(400, '标题不能为空');
+    const body = JSON.parse(row.body) as Draft;
+    body.title = nextTitle;
+    const revision = row.revision + 1;
+    const now = new Date().toISOString();
+    db.transaction(() => {
+      db.prepare('UPDATE teacher_diagnoses SET title=?, updated_at=?, revision=?, body=? WHERE id=? AND owner_id=? AND school_id=?')
+        .run(nextTitle, now, revision, JSON.stringify(body), id, owner, school);
+      db.prepare("UPDATE resource_shares SET resource_title=? WHERE school_id=? AND resource_type='diagnosis' AND resource_id=? AND revoked_at IS NULL")
+        .run(nextTitle, school, id);
+    })();
+    return { id, title: nextTitle, revision, updatedAt: now };
+  }
+
   if (method === 'DELETE' && id) {
     const { mine } = getAuthorizedRow(store, p, id, true);
     if (!mine) throw new TeachingError(403, '无权删除该记录');
@@ -201,6 +224,7 @@ export function diagnosisRequest(
       db.prepare(
         "UPDATE resource_shares SET revoked_at=? WHERE resource_type='diagnosis' AND resource_id=? AND school_id=? AND revoked_at IS NULL",
       ).run(new Date().toISOString(), id, school);
+      db.prepare('DELETE FROM diagnosis_folder_items WHERE diagnosis_id=? AND school_id=?').run(id, school);
       db.prepare('DELETE FROM diagnosis_fact_cache WHERE diagnosis_id=?').run(id);
       db.prepare('DELETE FROM diagnosis_pages WHERE diagnosis_id=?').run(id);
       db.prepare('DELETE FROM teacher_diagnoses WHERE id=? AND owner_id=?').run(id, owner);
@@ -304,21 +328,45 @@ export function diagnosisReadPageImage(
   };
 }
 
-/** Switch display template or output flags with ZERO LLM calls (V0.7 Section 5.1 & Acceptance #32). */
+/** Update report metadata / display template / output flags and regenerate report locally with ZERO LLM calls. */
 export function diagnosisSwitchTemplate(
   store: WorkspaceTeachingStore,
   p: AuthPrincipal,
   diagnosisId: string,
-  payload: { template?: string; png?: boolean; html?: boolean; versionIndex?: number },
+  payload: {
+    student?: string;
+    grade?: string;
+    exam?: string;
+    target?: string;
+    template?: string;
+    png?: boolean;
+    html?: boolean;
+    versionIndex?: number;
+  },
 ) {
   assertDiagnosisAccess(p);
   const { row } = getAuthorizedRow(store, p, diagnosisId, true);
   const body = JSON.parse(row.body) as Draft;
+  if (typeof payload.student === 'string' && payload.student.trim()) {
+    body.student = payload.student.trim();
+  }
+  if (typeof payload.grade === 'string') {
+    body.grade = payload.grade.trim();
+  }
+  if (typeof payload.exam === 'string' && payload.exam.trim()) {
+    body.exam = payload.exam.trim();
+  }
+  if (typeof payload.target === 'string') {
+    body.target = payload.target.trim();
+  }
   if (typeof payload.template === 'string' && payload.template.trim()) {
     body.template = payload.template.trim();
   }
   if (typeof payload.png === 'boolean') body.png = payload.png;
   if (typeof payload.html === 'boolean') body.html = payload.html;
+  if (body.student && body.exam) {
+    body.title = `${body.student} · ${body.grade}${body.subject} ｜ ${body.exam}`;
+  }
 
   if (body.history.length > 0) {
     const idx =
@@ -326,12 +374,14 @@ export function diagnosisSwitchTemplate(
         ? payload.versionIndex
         : body.history.length - 1;
     const targetVersion = body.history[idx]!;
+    targetVersion.title = body.title;
+    targetVersion.target = body.target;
     if (typeof payload.template === 'string' && payload.template.trim()) {
       targetVersion.template = payload.template.trim();
     }
     if (typeof payload.png === 'boolean') targetVersion.png = payload.png;
     if (typeof payload.html === 'boolean') targetVersion.html = payload.html;
-    // Re-render MD header/template metadata purely locally (0 LLM calls)
+    // Re-render MD header/report metadata purely locally (0 LLM calls)
     const draftForMd: Draft = {
       ...body,
       history: body.history.slice(0, idx),
@@ -341,8 +391,8 @@ export function diagnosisSwitchTemplate(
 
   const revision = row.revision + 1;
   store.db
-    .prepare('UPDATE teacher_diagnoses SET updated_at=?, revision=?, body=? WHERE id=? AND owner_id=? AND school_id=?')
-    .run(new Date().toISOString(), revision, JSON.stringify(body), diagnosisId, p.userId, p.schoolId);
+    .prepare('UPDATE teacher_diagnoses SET title=?, updated_at=?, revision=?, body=? WHERE id=? AND owner_id=? AND school_id=?')
+    .run(body.title, new Date().toISOString(), revision, JSON.stringify(body), diagnosisId, p.userId, p.schoolId);
 
   body.pages = enrichPages(store, diagnosisId, body.pages);
   return { id: diagnosisId, revision, mine: true, body };

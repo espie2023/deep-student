@@ -47,6 +47,8 @@ export interface TagNavigationViewProps {
   onStartPracticeByTag?: (tag: string) => void;
   /** 标签重命名（可选，向后兼容新增；未提供时不展示重命名入口） */
   onRenameTag?: (oldTag: string, newTag: string) => Promise<void>;
+  /** 是否显示学生掌握率指标（默认 true；教师端可设为 false 屏蔽） */
+  showMastery?: boolean;
   className?: string;
 }
 
@@ -119,7 +121,8 @@ const staggerStyle = (index: number): React.CSSProperties => ({
 const TagStatsSummary: React.FC<{
   tagGroups: TagGroup[];
   questions: Question[];
-}> = ({ tagGroups, questions }) => {
+  showMastery?: boolean;
+}> = ({ tagGroups, questions, showMastery = true }) => {
   const { t } = useTranslation('practice');
   const totalTags = tagGroups.filter((group) => group.tag !== '__untagged__').length;
   const untaggedCount = tagGroups.find((group) => group.tag === '__untagged__')?.totalCount || 0;
@@ -149,10 +152,12 @@ const TagStatsSummary: React.FC<{
       </div>
 
       {/* 掌握率 */}
-      <div className="flex items-center gap-1">
-        <span className="font-mono font-medium tabular-nums text-success">{Math.round(overallProgress)}%</span>
-        <span className="text-muted-foreground">{t('tagNav.masteryRate')}</span>
-      </div>
+      {showMastery && (
+        <div className="flex items-center gap-1">
+          <span className="font-mono font-medium tabular-nums text-success">{Math.round(overallProgress)}%</span>
+          <span className="text-muted-foreground">{t('tagNav.masteryRate')}</span>
+        </div>
+      )}
 
       {/* 未分类提示 */}
       {untaggedCount > 0 && (
@@ -423,6 +428,7 @@ export const TagNavigationView: React.FC<TagNavigationViewProps> = ({
   onQuestionClick,
   onStartPracticeByTag,
   onRenameTag,
+  showMastery = true,
   className,
 }) => {
   const { t } = useTranslation(['practice', 'common', 'learningHub']);
@@ -642,6 +648,7 @@ export const TagNavigationView: React.FC<TagNavigationViewProps> = ({
         <TagStatsSummary
           tagGroups={tagGroups}
           questions={questions}
+          showMastery={showMastery}
         />
 
         <div className="flex items-center gap-2 min-w-[200px] flex-1 sm:max-w-xs ml-auto">

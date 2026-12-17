@@ -44,6 +44,9 @@ import { emitExamSheetDebug } from '@/shared/debug/channels/examSheetProcessing'
 import { newPracticeId, type CreatePracticeRequest, type GradingMode } from '@/api/practiceApi';
 
 import {
+  DEFAULT_EXAM_VIEW_MODE,
+  HIDDEN_EXAM_VIEW_MODES,
+  HIDE_STUDENT_EXAM_VIEWS,
   LAUNCHER_REQUIRED_MODES,
   MODE_LABEL_KEYS,
   Sm2ReviewPanel,
@@ -137,13 +140,19 @@ const ExamContentView: React.FC<ContentViewProps> = ({
   const sm2DueCount = useExamDueReviewCount(sessionId);
 
   // 二级视图（收纳进 Tab 栏「更多」菜单）：错题 / 复习 / 收藏 / 知识点 / 统计
-  const secondaryTabs = useMemo(() => ([
-    { mode: 'review' as ViewMode, label: t('learningHub:exam.tab.wrongAnswers'), icon: XCircle, badge: stats?.review ?? 0 },
-    { mode: 'sm2' as ViewMode, label: t('review:title'), icon: ClockCounterClockwise, badge: sm2DueCount },
-    { mode: 'favorites' as ViewMode, label: t('learningHub:exam.tab.favorites'), icon: Star, badge: 0 },
-    { mode: 'tags' as ViewMode, label: t('learningHub:exam.tab.topics'), icon: Tag, badge: 0 },
-    { mode: 'stats' as ViewMode, label: t('learningHub:exam.tab.stats'), icon: ChartBar, badge: 0 },
-  ]), [t, stats?.review, sm2DueCount]);
+  // 教师端优先阶段屏蔽错题、复习计划、统计（保留底层定义，仅过滤入口）
+  const secondaryTabs = useMemo(() => {
+    const allTabs = [
+      { mode: 'review' as ViewMode, label: t('learningHub:exam.tab.wrongAnswers'), icon: XCircle, badge: stats?.review ?? 0 },
+      { mode: 'sm2' as ViewMode, label: t('review:title'), icon: ClockCounterClockwise, badge: sm2DueCount },
+      { mode: 'favorites' as ViewMode, label: t('learningHub:exam.tab.favorites'), icon: Star, badge: 0 },
+      { mode: 'tags' as ViewMode, label: t('learningHub:exam.tab.topics'), icon: Tag, badge: 0 },
+      { mode: 'stats' as ViewMode, label: t('learningHub:exam.tab.stats'), icon: ChartBar, badge: 0 },
+    ];
+    return HIDE_STUDENT_EXAM_VIEWS
+      ? allTabs.filter((tab) => !HIDDEN_EXAM_VIEW_MODES.has(tab.mode))
+      : allTabs;
+  }, [t, stats?.review, sm2DueCount]);
 
   // 专注模式（从 Store 获取 — 全局 UI 偏好，不需要本地化）
   const focusMode = useQuestionBankStore(state => state.focusMode);
@@ -179,16 +188,16 @@ const ExamContentView: React.FC<ContentViewProps> = ({
   // UI 状态（保留在组件内）
   const [sessionDetail, setSessionDetail] = useState<ExamSheetSessionDetail | null>(null);
   const [sessionDetailError, setSessionDetailError] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<ViewMode>('list');
+  const [viewMode, setViewMode] = useState<ViewMode>(DEFAULT_EXAM_VIEW_MODE);
   const [groupPracticeIds, setGroupPracticeIds] = useState<string[] | null>(null);
   useEffect(() => setGroupPracticeIds(null), [sessionId]);
   // 只读浏览（#466）的当前题：按 id 记忆，独立于做题进度（currentIndex），看答案不挪动练习位置
   const [browseQuestionId, setBrowseQuestionId] = useState<string | null>(null);
   const [browseFilterIds, setBrowseFilterIds] = useState<string[] | null>(null);
-  const [browseReturnMode, setBrowseReturnMode] = useState<'list' | 'manage'>('list');
+  const [browseReturnMode, setBrowseReturnMode] = useState<'list' | 'manage'>(HIDE_STUDENT_EXAM_VIEWS ? 'manage' : 'list');
   useEffect(() => {
     setBrowseFilterIds(null);
-    setBrowseReturnMode('list');
+    setBrowseReturnMode(HIDE_STUDENT_EXAM_VIEWS ? 'manage' : 'list');
   }, [sessionId]);
   const [selectedTag, setSelectedTag] = useState<string>('');
   const [showExportDialog, setShowExportDialog] = useState(false);
@@ -224,8 +233,11 @@ const ExamContentView: React.FC<ContentViewProps> = ({
   // 视图切换走 transition：懒加载 chunk 未就绪时保持当前视图渲染，
   // 避免整个内容区退化为 Suspense fallback 的闪烁
   const switchViewMode = useCallback((mode: ViewMode) => {
+    const resolvedMode = HIDE_STUDENT_EXAM_VIEWS && HIDDEN_EXAM_VIEW_MODES.has(mode)
+      ? DEFAULT_EXAM_VIEW_MODE
+      : mode;
     startTransition(() => {
-      setViewMode(mode);
+      setViewMode(resolvedMode);
     });
   }, []);
 
@@ -336,7 +348,7 @@ const ExamContentView: React.FC<ContentViewProps> = ({
     latestSessionIdRef.current = sessionId;
     setSessionDetail(null);
     setSessionDetailError(null);
-    setViewMode('list');
+    setViewMode(DEFAULT_EXAM_VIEW_MODE);
     setSelectedTag('');
     setBatchRequest(null);
     setBatchRecord(null);
@@ -550,31 +562,35 @@ const ExamContentView: React.FC<ContentViewProps> = ({
     requestViewMode('practice', () => { setGradingMode('on_submit'); setBatchRequest(null); setBatchRecord(null); navigate(index); });
   }, [navigate, requestViewMode]);
 
-  const handleOpenQuestion = useCallback((questionId: string) => {
-    const index = questions.findIndex((question) => question.id === questionId);
-    if (index >= 0) {
-      handleQuestionClick(index);
-      return;
-    }
-    // 目标题已被删除/尚未同步（如收藏视图里的过期条目）：给出反馈而非静默无响应
-    showGlobalNotification('warning', t('learningHub:exam.controlHints.questionNotFound'));
-  }, [handleQuestionClick, questions, t]);
-
-  const handleOpenHistory = useCallback((questionId: string) => {
-    setHistoryQuestionId(questionId);
-    setShowHistoryDialog(true);
-  }, []);
-
   // 只读查看答案/解析（#466）：不进练习、不计时、不记作答
   const handleViewAnswer = useCallback((index: number) => {
     const target = questions[index];
     if (!target) return;
     requestViewMode('browse', () => {
       setBrowseFilterIds(null);
-      setBrowseReturnMode('list');
+      setBrowseReturnMode(HIDE_STUDENT_EXAM_VIEWS ? 'manage' : 'list');
       setBrowseQuestionId(target.id);
     });
   }, [questions, requestViewMode]);
+
+  const handleOpenQuestion = useCallback((questionId: string) => {
+    const index = questions.findIndex((question) => question.id === questionId);
+    if (index >= 0) {
+      if (HIDE_STUDENT_EXAM_VIEWS) {
+        handleViewAnswer(index);
+      } else {
+        handleQuestionClick(index);
+      }
+      return;
+    }
+    // 目标题已被删除/尚未同步（如收藏视图里的过期条目）：给出反馈而非静默无响应
+    showGlobalNotification('warning', t('learningHub:exam.controlHints.questionNotFound'));
+  }, [handleQuestionClick, handleViewAnswer, questions, t]);
+
+  const handleOpenHistory = useCallback((questionId: string) => {
+    setHistoryQuestionId(questionId);
+    setShowHistoryDialog(true);
+  }, []);
 
   const handleHistoryOpenChange = useCallback((open: boolean) => {
     setShowHistoryDialog(open);
@@ -1114,17 +1130,24 @@ const ExamContentView: React.FC<ContentViewProps> = ({
     (!sessionDetail?.preview.pages || sessionDetail.preview.pages.length === 0);
   const sessionStatus = sessionDetail?.summary?.status ?? null;
 
-  // 硬件返回键（移动端）：viewMode 处于非根态（非 list/launcher）时，先执行页内返回
+  // 硬件返回键（移动端）：viewMode 处于非根态（非 list/launcher，或教师端非 manage）时，先执行页内返回
   const hardwareBackRef = useRef({ viewMode, isActive, requestViewMode });
   hardwareBackRef.current = { viewMode, isActive, requestViewMode };
-  const isNonRootViewMode = viewMode !== 'list' && viewMode !== 'launcher';
+  const isNonRootViewMode = HIDE_STUDENT_EXAM_VIEWS
+    ? viewMode !== DEFAULT_EXAM_VIEW_MODE
+    : (viewMode !== 'list' && viewMode !== 'launcher');
   useEffect(() => {
     if (!isSmallScreen || !isNonRootViewMode) return;
     return registerBackHandler(() => {
       const { viewMode: mode, isActive: active, requestViewMode: request } = hardwareBackRef.current;
-      if (active === false || mode === 'list' || mode === 'launcher') return false;
+      if (active === false) return false;
+      if (HIDE_STUDENT_EXAM_VIEWS) {
+        if (mode === DEFAULT_EXAM_VIEW_MODE) return false;
+      } else if (mode === 'list' || mode === 'launcher') {
+        return false;
+      }
       if (agentFlashRootRef.current?.closest('[inert]')) return false;
-      request(mode === 'practice' ? 'launcher' : 'list');
+      request(!HIDE_STUDENT_EXAM_VIEWS && mode === 'practice' ? 'launcher' : DEFAULT_EXAM_VIEW_MODE);
       return true;
     }, BACK_PRIORITY.overlay);
   }, [isSmallScreen, isNonRootViewMode]);
@@ -1141,16 +1164,16 @@ const ExamContentView: React.FC<ContentViewProps> = ({
     emitExamSheetDebug('info', 'frontend:navigate', `[ExamContentView] onUploadSuccess 触发, pages=${detail.preview.pages?.length}`, { sessionId });
     await handleSessionUpdate(detail);
     if (latestSessionIdRef.current !== sessionId) return;
-    emitExamSheetDebug('info', 'frontend:navigate', `[ExamContentView] onUploadSuccess 完成 → setViewMode('list')`, { sessionId });
-    switchViewMode('list');
+    emitExamSheetDebug('info', 'frontend:navigate', `[ExamContentView] onUploadSuccess 完成 → setViewMode('${DEFAULT_EXAM_VIEW_MODE}')`, { sessionId });
+    switchViewMode(DEFAULT_EXAM_VIEW_MODE);
   }, [handleSessionUpdate, sessionId, setResumedImportDraft, switchViewMode]);
 
   const handleUploaderBack = useCallback(() => {
-    switchViewMode('list');
+    switchViewMode(DEFAULT_EXAM_VIEW_MODE);
   }, [switchViewMode]);
 
   const handleCreateQuestionEntry = useCallback(() => {
-    requestViewMode('list', () => setListCreateRequestKey((key) => key + 1));
+    requestViewMode(DEFAULT_EXAM_VIEW_MODE, () => setListCreateRequestKey((key) => key + 1));
   }, [requestViewMode]);
 
   const handleOpenUploadEntry = useCallback(() => {
@@ -1172,11 +1195,11 @@ const ExamContentView: React.FC<ContentViewProps> = ({
     }
   }, [loadSessionDetail, error, loadQuestions]);
 
-  // 题目清空（如在管理/练习视图删光题目）后，依赖题目的视图回退到题库列表
+  // 题目清空（如在管理/练习视图删光题目）后，依赖题目的视图回退到默认视图
   useEffect(() => {
     const hasSavedSurface = viewMode === 'papers' || (viewMode === 'practice' && (batchRequest || batchRecord));
-    if (!hasQuestions && !isLoading && !hasSavedSurface && viewMode !== 'list' && viewMode !== 'upload' && viewMode !== 'csvImport') {
-      switchViewMode('list');
+    if (!hasQuestions && !isLoading && !hasSavedSurface && viewMode !== DEFAULT_EXAM_VIEW_MODE && viewMode !== 'list' && viewMode !== 'upload' && viewMode !== 'csvImport') {
+      switchViewMode(DEFAULT_EXAM_VIEW_MODE);
     }
   }, [hasQuestions, isLoading, viewMode, switchViewMode, batchRequest, batchRecord]);
 
@@ -1403,13 +1426,13 @@ const ExamContentView: React.FC<ContentViewProps> = ({
               <PaperLibrary
                 examId={sessionId}
                 readOnly={readOnly}
-                onOpenPractice={(id, submitted) => {
+                onOpenPractice={HIDE_STUDENT_EXAM_VIEWS ? undefined : (id, submitted) => {
                   setGradingMode('on_submit');
                   setBatchRequest(null);
                   setBatchRecord({ id, submitted });
                   switchViewMode('practice');
                 }}
-                onStartPaper={paper => {
+                onStartPaper={HIDE_STUDENT_EXAM_VIEWS ? undefined : paper => {
                   setGradingMode('on_submit');
                   setBatchRecord(null);
                   setBatchRequest({
@@ -1423,7 +1446,7 @@ const ExamContentView: React.FC<ContentViewProps> = ({
                   switchViewMode('practice');
                 }}
               />
-            ) : viewMode === 'practice' && gradingMode === 'on_submit' && (!readOnly || batchRecord?.submitted) ? (
+            ) : !HIDE_STUDENT_EXAM_VIEWS && viewMode === 'practice' && gradingMode === 'on_submit' && (!readOnly || batchRecord?.submitted) ? (
               batchRequest || batchRecord ? (
                 <BatchPracticeWorkspace
                   key={batchRequest?.id ?? batchRecord?.id}
@@ -1448,7 +1471,7 @@ const ExamContentView: React.FC<ContentViewProps> = ({
                   <DsButton variant="outline" onClick={() => switchViewMode('launcher')}>{t('common:back')}</DsButton>
                 </div>
               )
-            ) : viewMode === 'launcher' && hasQuestions ? (
+            ) : !HIDE_STUDENT_EXAM_VIEWS && viewMode === 'launcher' && hasQuestions ? (
               /* 练习启动页 — 选择练习模式 */
               <PracticeLauncher
                 examId={sessionId}
@@ -1490,12 +1513,15 @@ const ExamContentView: React.FC<ContentViewProps> = ({
                 onViewHistory={handleOpenHistory}
                 examId={sessionId}
                 onQuestionUpdated={readOnly ? undefined : () => refreshAfterExternalMutation()}
+                createRequestKey={listCreateRequestKey}
+                onCreateQuestion={readOnly ? undefined : handleListChanged}
+                onDraftDirtyChange={handleInlineEditorDraftDirtyChange}
                 onFilterChange={handleFilterChange}
                 onCsvImport={readOnly ? undefined : handleOpenCsvImport}
                 onCsvExport={handleOpenExport}
                 showCsvActions={!readOnly}
               />
-            ) : viewMode === 'stats' && hasQuestions ? (
+            ) : !HIDE_STUDENT_EXAM_VIEWS && viewMode === 'stats' && hasQuestions ? (
               <QuestionBankStatsView
                 stats={stats}
                 examId={sessionId}
@@ -1503,20 +1529,25 @@ const ExamContentView: React.FC<ContentViewProps> = ({
             ) : viewMode === 'favorites' && hasQuestions ? (
               <QuestionFavoritesView
                 examId={sessionId}
-                onSelectQuestion={(question) => handleOpenQuestion(question.id)}
+                onSelectQuestion={(question) => (
+                  HIDE_STUDENT_EXAM_VIEWS
+                    ? handleViewQuestionDetail(question)
+                    : handleOpenQuestion(question.id)
+                )}
                 onToggleFavorite={readOnly ? undefined : handleToggleFavorite}
                 onViewHistory={handleOpenHistory}
-                onBrowseQuestions={() => switchViewMode('list')}
+                onBrowseQuestions={() => switchViewMode(DEFAULT_EXAM_VIEW_MODE)}
               />
             ) : viewMode === 'tags' && hasQuestions ? (
               /* 知识点导航视图 */
               <TagNavigationView
                 questions={questions}
-                onQuestionClick={handleQuestionClick}
-                onStartPracticeByTag={handleStartPracticeByTag}
+                onQuestionClick={HIDE_STUDENT_EXAM_VIEWS ? handleViewAnswer : handleQuestionClick}
+                onStartPracticeByTag={HIDE_STUDENT_EXAM_VIEWS ? undefined : handleStartPracticeByTag}
                 onRenameTag={readOnly ? undefined : handleRenameTag}
+                showMastery={!HIDE_STUDENT_EXAM_VIEWS}
               />
-            ) : viewMode === 'sm2' && hasQuestions ? (
+            ) : !HIDE_STUDENT_EXAM_VIEWS && viewMode === 'sm2' && hasQuestions ? (
               /* I1 修复：SM-2 间隔复习视图（计划面板 + 复习会话） */
               <Sm2ReviewPanel
                 examId={sessionId}
@@ -1525,7 +1556,7 @@ const ExamContentView: React.FC<ContentViewProps> = ({
                 ReviewSession={ReviewSession}
                 ReviewPlanView={ReviewPlanView}
               />
-            ) : viewMode === 'review' && hasQuestions ? (
+            ) : !HIDE_STUDENT_EXAM_VIEWS && viewMode === 'review' && hasQuestions ? (
               /* 错题本视图 */
               <div className="flex h-full min-h-0 flex-col">
                 <div className="min-h-0 flex-1 overflow-hidden">
@@ -1544,7 +1575,7 @@ const ExamContentView: React.FC<ContentViewProps> = ({
               <CsvImportPanel
                 examId={sessionId}
                 examName={sessionDetail?.summary?.exam_name || node.name}
-                onClose={() => switchViewMode('list')}
+                onClose={() => switchViewMode(DEFAULT_EXAM_VIEW_MODE)}
                 onImportComplete={handleImportComplete}
                 onImportingChange={(importing) => { csvImportingRef.current = importing; }}
               />
@@ -1572,10 +1603,10 @@ const ExamContentView: React.FC<ContentViewProps> = ({
                 onNavigate={handleBrowseNavigate}
                 onToggleFavorite={readOnly ? undefined : handleToggleFavorite}
                 onRefreshQuestion={readOnly ? undefined : handleRefreshQuestion}
-                onPracticeQuestion={handlePracticeFromBrowse}
+                onPracticeQuestion={HIDE_STUDENT_EXAM_VIEWS ? undefined : handlePracticeFromBrowse}
                 onBack={() => requestViewMode(browseReturnMode)}
               />
-            ) : viewMode === 'practice' && hasQuestions && practiceSessionOwner ? (
+            ) : !HIDE_STUDENT_EXAM_VIEWS && viewMode === 'practice' && hasQuestions && practiceSessionOwner ? (
               <QuestionBankEditor
                 sessionId={sessionId}
                 practiceSessionOwner={practiceSessionOwner}

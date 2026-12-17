@@ -60,7 +60,7 @@ export const DEFAULT_SCHOOL_HIDDEN_APP_IDS: readonly string[] = [
 export const DEFAULT_SCHOOL_DESKTOP_ICON_APP_IDS: readonly string[] = [
   'handout-studio',
   'exam',
-  'files',
+  'diagnosis',
 ];
 
 const PROTECTED_APP_IDS = new Set(['settings']);

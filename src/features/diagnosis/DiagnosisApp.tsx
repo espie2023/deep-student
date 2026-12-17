@@ -1,11 +1,37 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { teachingApi } from '@/features/workspace-teaching/api';
-import { ResourceShareDialog, SHARE_LEVEL_LABELS } from '@/features/workspace-teaching/ResourceShareDialog';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import {
+  Buildings,
+  ChalkboardTeacher,
+  ClockCounterClockwise,
+  Folder,
+  Rows,
+  User,
+  UsersThree,
+} from '@phosphor-icons/react';
+import { SidebarFrameIcon, SidebarFrameWithLeftRailIcon } from '@/app/shell/DesktopShellIcons';
+import { DsButton } from '@/components/ui/DsButton';
+import {
+  WorkbenchSidebarSurface,
+  WorkbenchSidebarRow,
+  WorkbenchSidebarRowLabel,
+} from '@/features/workbench/components/sidebar';
+import { WorkbenchSidebarLayout } from '@/features/workbench/apps/system/SystemWindowShared';
+import { classifyWbSysWidth, type WbSysSizeClass } from '@/features/workbench/apps/system/useWbSysSize';
+import '@/features/workbench/apps/content/ResourceAppWorkspace.css';
+import {
+  teachingApi,
+  type DiagnosisWorkspaceDirectoryPayload,
+  type QbankFolderItem,
+  type ShareableResourceType,
+} from '@/features/workspace-teaching/api';
+import { ResourceShareDialog } from '@/features/workspace-teaching/ResourceShareDialog';
 import { useWorkspaceAuthStore } from '@/features/workspace-auth/authStore';
 import {
   cardNumber,
   visibleMark,
   guides,
+  markdown,
+  needsTeacherReview,
   totals,
   type BackgroundJobState,
   type Draft,
@@ -16,29 +42,60 @@ import {
 } from './analysis';
 import { html, poster, png } from './report';
 import { importPages, transform, DEFAULT_PAGE_MAX_EDGE } from './pages';
+import {
+  DiagnosisLibraryMainView,
+  type DiagnosisListItem,
+  type DiagnosisNavFilter,
+} from './DiagnosisLibraryMainView';
 import './diagnosis.css';
 
 type RecordData = { id: string; revision: number; mine: boolean; body: Draft };
-type ListItem = {
-  id: string;
-  title: string;
-  status?: string;
-  subject?: string;
-  grade?: string;
-  student?: string;
-  exam?: string;
-  date: string;
-  levels: string[];
-  activeJob?: BackgroundJobState | null;
+type ShareDialogTarget = {
+  resourceType: ShareableResourceType;
+  resourceId: string;
+  resourceTitle: string;
+  resourceMeta?: Record<string, unknown>;
 };
 
 type ReviewFilter = 'issues' | 'ai' | 'loss' | 'all';
 
 const ENDPOINT = '/api/teaching/diagnoses';
-const TEMPLATES = ['失分分析与提分方案', '通用学情诊断'] as const;
+const SIDEBAR_PREF_KEY = 'wb.resourceWorkspace.diagnosis.sidebar';
+const SIDEBAR_AUTO_COLLAPSE_WIDTH = 1100;
+const TEMPLATES = ['失分分析与提分方案'] as const;
+const DEFAULT_TEMPLATE = TEMPLATES[0];
 const ROLES = ['自动识别', '试卷', '答题卡', '作答卷', '答案与批改', '混合页'] as const;
 const SOFT_PAGE_LIMIT = 20;
 const HARD_PAGE_LIMIT = 30;
+
+function readSidebarPreference(): 'open' | 'collapsed' | null {
+  try {
+    const v = window.localStorage.getItem(SIDEBAR_PREF_KEY);
+    return v === 'open' || v === 'collapsed' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSidebarPreference(v: 'open' | 'collapsed'): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_PREF_KEY, v);
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
+function preferredReportTab(body: Draft): 'HTML' | 'PNG' | 'MD' {
+  return body.html ? 'HTML' : body.png ? 'PNG' : 'MD';
+}
+
+function pickInitialReviewFocus(a: Version['a']): { filter: ReviewFilter; rowId: string } {
+  const firstIssue = a.rows.find((r) => Boolean(r.issue?.trim()) || r.score === null);
+  if (firstIssue) return { filter: 'issues', rowId: firstIssue.id };
+  const firstAi = a.rows.find((r) => Boolean(r.aiGraded) || r.source.includes('AI'));
+  if (firstAi) return { filter: 'ai', rowId: firstAi.id };
+  return { filter: 'all', rowId: a.rows[0]?.id ?? '' };
+}
 
 async function apiJson<T = any>(path = '', method = 'GET', body?: unknown): Promise<T> {
   const res = await fetch(ENDPOINT + path, {
@@ -65,7 +122,7 @@ function blankRecord(): RecordData {
       grade: '',
       target: '',
       exam: '',
-      template: '失分分析与提分方案',
+      template: DEFAULT_TEMPLATE,
       png: true,
       html: true,
       pages: [],
@@ -193,17 +250,34 @@ export default function DiagnosisApp() {
 }
 
 function DiagnosisWorkspace() {
+  const principal = useWorkspaceAuthStore((s) => s.principal);
   const [rec, setRec] = useState<RecordData | null>(null);
-  const [items, setItems] = useState<ListItem[]>([]);
-  const [shared, setShared] = useState(false);
-  const [shareOpen, setShareOpen] = useState(false);
+  const [ownItems, setOwnItems] = useState<DiagnosisListItem[]>([]);
+  const [sharedItems, setSharedItems] = useState<DiagnosisListItem[]>([]);
+  const [workspaceDir, setWorkspaceDir] = useState<DiagnosisWorkspaceDirectoryPayload | null>(null);
+  const [listLoading, setListLoading] = useState(false);
+  const [listError, setListError] = useState<string | null>(null);
+  const [shareTarget, setShareTarget] = useState<ShareDialogTarget | null>(null);
   const [subjects, setSubjects] = useState<{ name: string; id: string }[]>([]);
+
+  // Aligned 6-category navigation + folder state (matching 题库 ResourceAppWorkspace)
+  const [navFilter, setNavFilter] = useState<DiagnosisNavFilter>('all');
+  const [activePersonalFolderId, setActivePersonalFolderId] = useState<string | null>(null);
+  const [activePublicFolderId, setActivePublicFolderId] = useState<string | null>(null);
+  const [activeSharedFolderId, setActiveSharedFolderId] = useState<string | null>(null);
+  const [createTargetFolderId, setCreateTargetFolderId] = useState<string | null>(null);
+
+  // Collapsible sidebar & responsive width class (kept available when opening a diagnosis!)
+  const shellRef = useRef<HTMLDivElement>(null);
+  const [shellWidth, setShellWidth] = useState(1200);
+  const [sizeClass, setSizeClass] = useState<WbSysSizeClass>('wide');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readSidebarPreference() === 'collapsed');
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   // List filters
   const [query, setQuery] = useState('');
   const [subjectFilter, setSubjectFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [levelFilter, setLevelFilter] = useState('');
 
   // Status & UI state
   const [error, setError] = useState('');
@@ -235,19 +309,70 @@ function DiagnosisWorkspace() {
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
   const workbenchRef = useRef<HTMLDivElement>(null);
 
-  const refreshList = async () => {
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = (w: number) => {
+      if (w <= 0) return;
+      setShellWidth(w);
+      setSizeClass(classifyWbSysWidth(w));
+    };
+    update(el.getBoundingClientRect().width);
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? 0;
+      update(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const canSeeTeacherShares = useMemo(() => {
+    const scopes = new Set(principal?.scopes ?? []);
+    return (
+      scopes.has('qbank:item:read:shared') ||
+      scopes.has('resource:share:teacher') ||
+      scopes.has('resource:share:manage:all')
+    );
+  }, [principal?.scopes]);
+
+  const canShareItems = useMemo(() => {
+    const scopes = new Set(principal?.scopes ?? []);
+    return (
+      scopes.has('resource:share:class') ||
+      scopes.has('resource:share:subject_grade') ||
+      scopes.has('resource:share:school') ||
+      scopes.has('resource:share:teacher') ||
+      scopes.has('qbank:item:share:class') ||
+      scopes.has('qbank:item:share:subject_grade') ||
+      scopes.has('qbank:item:share:school') ||
+      scopes.has('qbank:item:share:teacher')
+    );
+  }, [principal?.scopes]);
+
+  const refreshList = useCallback(async () => {
+    setListLoading(true);
+    setListError(null);
     try {
-      const list = await apiJson<ListItem[]>(shared ? '?shared=1' : '');
-      setItems(list);
+      const [mineList, sharedList, dir] = await Promise.all([
+        apiJson<DiagnosisListItem[]>(''),
+        apiJson<DiagnosisListItem[]>('?shared=1').catch(() => [] as DiagnosisListItem[]),
+        teachingApi.getDiagnosisWorkspaceDirectory().catch(() => null),
+      ]);
+      setOwnItems(mineList);
+      setSharedItems(sharedList);
+      if (dir) setWorkspaceDir(dir);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setListError(msg);
+      setError(msg);
+    } finally {
+      setListLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    setItems([]);
     void refreshList();
-  }, [shared]);
+  }, [refreshList]);
 
   useEffect(() => {
     teachingApi
@@ -260,32 +385,55 @@ function DiagnosisWorkspace() {
   useEffect(() => {
     if (!rec?.id || !job?.running) return;
     let cancelled = false;
+    let inFlight = false;
+    const recordId = rec.id;
     const timer = setInterval(async () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
       try {
-        const res = await apiJson<{ job: BackgroundJobState | null }>(`/job?id=${encodeURIComponent(rec.id)}`);
+        const res = await apiJson<{ job: BackgroundJobState | null }>(`/job?id=${encodeURIComponent(recordId)}`);
         if (cancelled) return;
         const latest = res.job;
-        setJob(latest);
         if (latest && !latest.running) {
+          clearInterval(timer);
           if (latest.stage === 'done') {
-            const fresh = await apiJson<RecordData>(`?id=${encodeURIComponent(rec.id)}`);
+            // Fetch fresh record BEFORE flipping job.running=false so effect cleanup never cancels refresh!
+            const fresh = await apiJson<RecordData>(`?id=${encodeURIComponent(recordId)}`);
             if (cancelled) return;
             setRec(fresh);
+            setJob(latest);
             setVersionIdx(-1);
             setPendingEdits({});
             setTeacherPrompt('');
             setConfirmTotalDraft(null);
+            void refreshList();
             const latestV = fresh.body.history.at(-1);
-            const hasIssues = latestV ? totals(latestV.a).warnings.length > 0 : false;
-            setReviewFilter(hasIssues ? 'issues' : 'all');
-            setTab('核对');
-            setNotice('后台诊断已完成，已加载最新版本。');
-          } else if (latest.stage === 'error' && latest.error) {
-            setError(latest.error);
+            const stillNeedsReview = latestV ? needsTeacherReview(latestV.a) : false;
+            const focus = latestV
+              ? pickInitialReviewFocus(latestV.a)
+              : { filter: 'all' as ReviewFilter, rowId: '' };
+            setReviewFilter(focus.filter);
+            setActiveRowId(focus.rowId);
+            if (latestV && !stillNeedsReview) {
+              setTab(preferredReportTab(fresh.body));
+              setNotice('分析已完成且无待核对异常，已自动打开学情报告。');
+            } else {
+              setTab('核对');
+              setNotice('后台分析已完成，已刷新最新核对结果；确认后可点击「下一步」查看报告。');
+            }
+          } else {
+            setJob(latest);
+            if (latest.stage === 'error' && latest.error) {
+              setError(latest.error);
+            }
           }
+        } else {
+          setJob(latest);
         }
       } catch {
         // Ignore transient poll errors
+      } finally {
+        inFlight = false;
       }
     }, 1200);
     return () => {
@@ -331,13 +479,19 @@ function DiagnosisWorkspace() {
     setExportMenuOpen(false);
     setError('');
     setNotice('');
-    setShareOpen(false);
+    setShareTarget(null);
+    if (next && shellWidth < SIDEBAR_AUTO_COLLAPSE_WIDTH && readSidebarPreference() !== 'open') {
+      setSidebarCollapsed(true);
+    }
     const latestV = next?.body.history.at(-1);
-    if (latestV) {
-      const hasIssues = totals(latestV.a).warnings.length > 0;
-      setReviewFilter(hasIssues ? 'issues' : 'all');
-      setActiveRowId(latestV.a.rows.find((r) => r.issue)?.id ?? latestV.a.rows[0]?.id ?? '');
+    if (latestV && next) {
+      const isCompleted = next.body.status === '已完成' || !needsTeacherReview(latestV.a);
+      const focus = pickInitialReviewFocus(latestV.a);
+      setTab(isCompleted ? preferredReportTab(next.body) : '核对');
+      setReviewFilter(focus.filter);
+      setActiveRowId(focus.rowId);
     } else {
+      setTab('核对');
       setActiveRowId('');
     }
   }
@@ -410,11 +564,18 @@ function DiagnosisWorkspace() {
       height: p.height,
       ...(p.ocr ? { ocr: p.ocr } : {}),
     }));
+    const wasNewRecord = !rec.id;
     const saveRes = await apiJson<{ id: string; revision: number; pages: PageRef[] }>(
       rec.id ? `?id=${encodeURIComponent(rec.id)}&revision=${rec.revision}` : '',
       'POST',
       { ...merged, pages: metaPages, status: merged.status || '已保存材料' },
     );
+    if (wasNewRecord && createTargetFolderId) {
+      await teachingApi
+        .moveDiagnosisToFolder({ diagnosisId: saveRes.id, folderId: createTargetFolderId })
+        .catch(() => {});
+      setCreateTargetFolderId(null);
+    }
 
     // 2. Upload only pages that have local unsaved `image` data URLs
     const toUpload = merged.pages.filter((p) => p.image && p.image.startsWith('data:'));
@@ -461,7 +622,7 @@ function DiagnosisWorkspace() {
       teacherPrompt: teacherPrompt.trim(),
       inlineEdits: inlineEditsList,
       confirmTotal: confirmTotalValue,
-      template: saved.body.template,
+      template: DEFAULT_TEMPLATE,
       target: saved.body.target,
       png: saved.body.png,
       html: saved.body.html,
@@ -475,21 +636,70 @@ function DiagnosisWorkspace() {
     );
   }
 
-  /** Switch display template with ZERO LLM calls. */
-  async function handleSwitchTemplate(nextTemplate: string) {
-    if (!rec || !d) return;
-    if (!rec.id || !d.history.length) {
-      patchDraft({ template: nextTemplate });
-      return;
+  /** Regenerate report locally with updated metadata/template/output flags (ZERO LLM calls). */
+  async function handleRegenerateReport() {
+    if (!rec?.id || !d || !d.history.length) return;
+    const student = d.student.trim();
+    const grade = d.grade.trim();
+    const exam = d.exam.trim();
+    const target = d.target.trim();
+    const template = d.template || DEFAULT_TEMPLATE;
+    if (!student || !exam) {
+      throw Error('请填写学生姓名/代号与考试名称后再重新生成报告');
     }
-    await withBusy('切换展示模板（零模型调用）', async () => {
-      const updated = await apiJson<RecordData>(`/template?id=${encodeURIComponent(rec.id)}`, 'POST', {
-        template: nextTemplate,
-        versionIndex: versionIdx === -1 ? d.history.length - 1 : versionIdx,
-      });
-      setRec(updated);
-      setNotice(`已切换为「${nextTemplate}」（零模型调用，数据实时同步）。`);
+    const nextTitle = `${student} · ${grade}${d.subject} ｜ ${exam}`;
+    const targetIdx = versionIdx === -1 ? d.history.length - 1 : Math.max(0, Math.min(d.history.length - 1, versionIdx));
+    const currentVer = d.history[targetIdx]!;
+    const updatedVer: Version = {
+      ...currentVer,
+      title: nextTitle,
+      target,
+      template,
+      png: d.png,
+      html: d.html,
+    };
+    updatedVer.log = markdown(
+      {
+        ...d,
+        student,
+        grade,
+        exam,
+        target,
+        template,
+        title: nextTitle,
+        history: d.history.slice(0, targetIdx),
+      },
+      updatedVer,
+    );
+    const nextHistory = d.history.map((item, i) => (i === targetIdx ? updatedVer : item));
+    const saved = await persistDraftAndPages({
+      student,
+      grade,
+      exam,
+      target,
+      template,
+      png: d.png,
+      html: d.html,
+      history: nextHistory,
     });
+    setSettingsDrawer(false);
+    if (tab === '核对') {
+      setTab(saved.body.html ? 'HTML' : saved.body.png ? 'PNG' : 'MD');
+    }
+    setNotice('已按最新设置重新生成报告（未调用模型）。');
+  }
+
+  async function handleNextStep() {
+    if (!rec || !d) return;
+    setTab(preferredReportTab(d));
+    if (rec.mine && d.status !== '已完成') {
+      try {
+        await persistDraftAndPages({ status: '已完成' });
+        void refreshList();
+      } catch {
+        // Best-effort status update; already switched to report tab
+      }
+    }
   }
 
   async function handleRotatePage(idx: number) {
@@ -573,156 +783,346 @@ function DiagnosisWorkspace() {
   const activeRow = v?.a.rows.find((r) => r.id === activeRowId);
   const activeLinkedPages = new Set(activeRow?.pages ?? []);
 
+  // Derived workspace directory data for sidebar & library view (aligned 1:1 with 题库)
+  const personalFolders = workspaceDir?.personalFolders ?? [];
+  const publicSchoolFolders = workspaceDir?.publicSchoolFolders ?? [];
+  const publicSubjectFolders = workspaceDir?.publicSubjectFolders ?? [];
+  const itemFolderMap = workspaceDir?.itemFolderMap ?? {};
+  const ownerNamesByDiagnosisId = workspaceDir?.ownerNamesByDiagnosisId ?? {};
+  const myShares = workspaceDir?.myShares ?? [];
+  const receivedDiagnosisShares = workspaceDir?.receivedDiagnosisShares ?? [];
+  const receivedFolderShares = workspaceDir?.receivedFolderShares ?? [];
+  const canManagePublicFolders = workspaceDir?.canManagePublicFolders ?? false;
+
+  const sharedItemsById = useMemo(
+    () => new Map(sharedItems.map((it) => [it.id, it])),
+    [sharedItems],
+  );
+
+  const personalFolderItemCounts = useMemo(() => {
+    const folderById = new Map(personalFolders.map((f) => [f.id, f]));
+    const counts = new Map<string, number>();
+    for (const item of ownItems) {
+      let cursor = itemFolderMap[item.id] ?? null;
+      const visited = new Set<string>();
+      while (cursor && !visited.has(cursor)) {
+        visited.add(cursor);
+        counts.set(cursor, (counts.get(cursor) ?? 0) + 1);
+        cursor = folderById.get(cursor)?.parentId ?? null;
+      }
+    }
+    return counts;
+  }, [ownItems, personalFolders, itemFolderMap]);
+
+  const classShareCount = useMemo(
+    () =>
+      receivedDiagnosisShares.filter((s) => s.category === 'class').length +
+      receivedFolderShares.filter((s) => s.category === 'class').length,
+    [receivedDiagnosisShares, receivedFolderShares],
+  );
+  const schoolShareCount = useMemo(
+    () =>
+      receivedDiagnosisShares.filter((s) => s.category === 'school').length +
+      receivedFolderShares.filter((s) => s.category === 'school').length,
+    [receivedDiagnosisShares, receivedFolderShares],
+  );
+  const teacherShareCount = useMemo(
+    () =>
+      receivedDiagnosisShares.filter((s) => s.category === 'teacher').length +
+      receivedFolderShares.filter((s) => s.category === 'teacher').length,
+    [receivedDiagnosisShares, receivedFolderShares],
+  );
+  const allNavCount =
+    ownItems.length + classShareCount + schoolShareCount + (canSeeTeacherShares ? teacherShareCount : 0);
+  const recentItemsCount = Math.min(ownItems.length, 20);
+
+  const toggleSidebar = () => {
+    if (sizeClass === 'compact') {
+      setDrawerOpen((o) => !o);
+    } else {
+      setSidebarCollapsed((prev) => {
+        const next = !prev;
+        writeSidebarPreference(next ? 'collapsed' : 'open');
+        return next;
+      });
+    }
+  };
+
+  const sidebarToggleButton = (
+    <DsButton
+      variant="ghost"
+      size="icon"
+      iconOnly
+      className="h-7 w-7 shrink-0"
+      onClick={toggleSidebar}
+      title={sidebarCollapsed || (sizeClass === 'compact' && !drawerOpen) ? '展开左侧导航' : '收起左侧导航'}
+      aria-label={sidebarCollapsed || (sizeClass === 'compact' && !drawerOpen) ? '展开左侧导航' : '收起左侧导航'}
+    >
+      {sidebarCollapsed || (sizeClass === 'compact' && !drawerOpen) ? (
+        <SidebarFrameIcon className="h-4 w-4" />
+      ) : (
+        <SidebarFrameWithLeftRailIcon className="h-4 w-4" />
+      )}
+    </DsButton>
+  );
+
+  const selectNavFilter = (next: DiagnosisNavFilter) => {
+    setNavFilter(next);
+    setActivePersonalFolderId(null);
+    setActivePublicFolderId(null);
+    setActiveSharedFolderId(null);
+    if (rec) openRecord(null);
+  };
+
+  const renderSidebarFolderTree = (
+    folders: QbankFolderItem[],
+    activeId: string | null,
+    onPick: (folderId: string) => void,
+    countsMap?: Map<string, number>,
+  ) => {
+    if (folders.length === 0) return null;
+    const byParent = new Map<string | null, QbankFolderItem[]>();
+    for (const f of folders) {
+      const list = byParent.get(f.parentId) ?? [];
+      list.push(f);
+      byParent.set(f.parentId, list);
+    }
+    const rows: React.ReactNode[] = [];
+    const walk = (parentId: string | null, depth: number) => {
+      for (const f of byParent.get(parentId) ?? []) {
+        const cnt = countsMap ? (countsMap.get(f.id) ?? 0) : undefined;
+        rows.push(
+          <div key={f.id} style={{ paddingLeft: `${14 + depth * 12}px` }}>
+            <WorkbenchSidebarRow
+              isActive={!rec && activeId === f.id}
+              onClick={() => onPick(f.id)}
+              leftSlot={<Folder size={13} weight="duotone" />}
+              rightSlot={
+                cnt !== undefined ? <small className="font-mono tabular-nums">{cnt}</small> : undefined
+              }
+            >
+              <WorkbenchSidebarRowLabel>{f.name}</WorkbenchSidebarRowLabel>
+            </WorkbenchSidebarRow>
+          </div>,
+        );
+        if (depth < 4) walk(f.id, depth + 1);
+      }
+    };
+    walk(null, 0);
+    return rows;
+  };
+
+  const sidebarNode = (
+    <WorkbenchSidebarSurface ariaLabel="学情诊断导航" className="wb-resource-workspace-sidebar">
+      <nav
+        className="wb-resource-workspace-nav min-h-0 flex-1 overflow-y-auto border-b-0 pt-2 content-start"
+        aria-label="学情诊断导航"
+        data-wb-drawer-stay
+      >
+        <WorkbenchSidebarRow
+          isActive={!rec && navFilter === 'all' && !activePersonalFolderId && !activePublicFolderId}
+          onClick={() => selectNavFilter('all')}
+          leftSlot={<Rows size={14} />}
+          rightSlot={<small className="font-mono tabular-nums">{allNavCount}</small>}
+        >
+          <WorkbenchSidebarRowLabel>全部</WorkbenchSidebarRowLabel>
+        </WorkbenchSidebarRow>
+        <WorkbenchSidebarRow
+          isActive={!rec && navFilter === 'recent'}
+          onClick={() => selectNavFilter('recent')}
+          leftSlot={<ClockCounterClockwise size={14} />}
+          rightSlot={<small className="font-mono tabular-nums">{recentItemsCount}</small>}
+        >
+          <WorkbenchSidebarRowLabel>最近使用</WorkbenchSidebarRowLabel>
+        </WorkbenchSidebarRow>
+        <WorkbenchSidebarRow
+          isActive={!rec && navFilter === 'mine' && !activePersonalFolderId}
+          onClick={() => selectNavFilter('mine')}
+          leftSlot={<User size={14} />}
+          rightSlot={<small className="font-mono tabular-nums">{ownItems.length}</small>}
+        >
+          <WorkbenchSidebarRowLabel>我的</WorkbenchSidebarRowLabel>
+        </WorkbenchSidebarRow>
+        {renderSidebarFolderTree(
+          personalFolders,
+          navFilter === 'mine' ? activePersonalFolderId : null,
+          (folderId) => {
+            setNavFilter('mine');
+            setActivePersonalFolderId(folderId);
+            setActivePublicFolderId(null);
+            setActiveSharedFolderId(null);
+            if (rec) openRecord(null);
+          },
+          personalFolderItemCounts,
+        )}
+        <WorkbenchSidebarRow
+          isActive={!rec && navFilter === 'class'}
+          onClick={() => selectNavFilter('class')}
+          title="含班级与同科按年级"
+          leftSlot={<UsersThree size={14} />}
+          rightSlot={<small className="font-mono tabular-nums">{classShareCount}</small>}
+        >
+          <WorkbenchSidebarRowLabel>班级共享</WorkbenchSidebarRowLabel>
+        </WorkbenchSidebarRow>
+        <WorkbenchSidebarRow
+          isActive={!rec && navFilter === 'school' && !activePublicFolderId}
+          onClick={() => selectNavFilter('school')}
+          leftSlot={<Buildings size={14} />}
+          rightSlot={<small className="font-mono tabular-nums">{schoolShareCount}</small>}
+        >
+          <WorkbenchSidebarRowLabel>学校共享</WorkbenchSidebarRowLabel>
+        </WorkbenchSidebarRow>
+        {renderSidebarFolderTree(
+          publicSchoolFolders,
+          navFilter === 'school' ? activePublicFolderId : null,
+          (folderId) => {
+            setNavFilter('school');
+            setActivePublicFolderId(folderId);
+            setActivePersonalFolderId(null);
+            setActiveSharedFolderId(null);
+            if (rec) openRecord(null);
+          },
+        )}
+        {canSeeTeacherShares && (
+          <>
+            <WorkbenchSidebarRow
+              isActive={!rec && navFilter === 'teacher' && !activePublicFolderId}
+              onClick={() => selectNavFilter('teacher')}
+              leftSlot={<ChalkboardTeacher size={14} />}
+              rightSlot={<small className="font-mono tabular-nums">{teacherShareCount}</small>}
+            >
+              <WorkbenchSidebarRowLabel>同科教师共享</WorkbenchSidebarRowLabel>
+            </WorkbenchSidebarRow>
+            {renderSidebarFolderTree(
+              publicSubjectFolders,
+              navFilter === 'teacher' ? activePublicFolderId : null,
+              (folderId) => {
+                setNavFilter('teacher');
+                setActivePublicFolderId(folderId);
+                setActivePersonalFolderId(null);
+                setActiveSharedFolderId(null);
+                if (rec) openRecord(null);
+              },
+            )}
+          </>
+        )}
+      </nav>
+      <footer className="wb-resource-workspace-sidebar-footer" data-wb-drawer-stay>
+        <span className="font-mono tabular-nums">{ownItems.length} 份我的诊断</span>
+      </footer>
+    </WorkbenchSidebarSurface>
+  );
+
+  const wrapWorkspace = (content: React.ReactNode) => (
+    <div ref={shellRef} className="h-full w-full min-h-0 min-w-0 overflow-hidden">
+      <WorkbenchSidebarLayout
+        sidebar={sidebarNode}
+        sizeClass={sizeClass}
+        navLabel="学情诊断导航"
+        sidebarCollapsed={sidebarCollapsed}
+        drawerOpen={drawerOpen}
+        onDrawerOpenChange={setDrawerOpen}
+        hideDrawerHandle
+      >
+        <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{content}</div>
+      </WorkbenchSidebarLayout>
+      {shareTarget && (
+        <ResourceShareDialog
+          open
+          onClose={() => setShareTarget(null)}
+          resourceId={shareTarget.resourceId}
+          resourceTitle={shareTarget.resourceTitle}
+          resourceType={shareTarget.resourceType}
+          resourceMeta={shareTarget.resourceMeta}
+          onChanged={() => void refreshList()}
+        />
+      )}
+    </div>
+  );
+
   // ==================================================================
-  // STATE 1: LIST VIEW
+  // STATE 1: LIST VIEW (Aligned 1:1 with 题库 ExamLibraryMainView)
   // ==================================================================
   if (!rec || !d) {
-    const filteredList = items.filter((item) => {
-      if (query && !item.title.toLowerCase().includes(query.toLowerCase())) return false;
-      if (subjectFilter && item.subject !== subjectFilter) return false;
-      if (statusFilter && !(item.status ?? '').includes(statusFilter)) return false;
-      if (levelFilter && !item.levels.includes(levelFilter)) return false;
-      return true;
-    });
-
-    return (
-      <div className="dx">
-        <div className="dx-topbar">
-          <div className="dx-topbar-left">
-            <h2 className="dx-title">学情诊断</h2>
-            <button aria-pressed={!shared} onClick={() => { setShared(false); setLevelFilter(''); }}>
-              我的诊断
-            </button>
-            <button aria-pressed={shared} onClick={() => { setShared(true); setLevelFilter(''); }}>
-              共享诊断
-            </button>
-          </div>
-          <div className="dx-topbar-right">
-            <button onClick={() => void refreshList()}>刷新</button>
-            <button
-              className="dx-primary"
-              onClick={() => {
-                const fresh = blankRecord();
-                fresh.body.subjectId = subjects.find((s) => s.name === '数学')?.id || '';
-                openRecord(fresh);
-              }}
-            >
-              ＋ 导入试卷
-            </button>
-          </div>
-        </div>
-
-        {error && (
-          <div className="dx-banner error" role="alert">
-            <span>{error}</span>
-            <button className="dx-ghost" onClick={() => setError('')}>✕</button>
-          </div>
-        )}
-
-        <div className="dx-scroll">
-          <div className="dx-list-filters">
-            <input
-              placeholder="搜索学生姓名、学科或考试名称"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              style={{ minWidth: 220 }}
-            />
-            <select value={subjectFilter} onChange={(e) => setSubjectFilter(e.target.value)}>
-              <option value="">全部学科</option>
-              {Object.keys(guides).map((s) => (
-                <option key={s} value={s}>{s}</option>
-              ))}
-            </select>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-              <option value="">全部状态</option>
-              <option value="待核对">待核对</option>
-              <option value="已完成">已完成</option>
-              <option value="处理中">分析中</option>
-              <option value="保存">草稿</option>
-            </select>
-            {shared && (
-              <select value={levelFilter} onChange={(e) => setLevelFilter(e.target.value)}>
-                <option value="">全部共享范围</option>
-                {Object.entries(SHARE_LEVEL_LABELS).map(([k, l]) => (
-                  <option key={k} value={k}>{l}</option>
-                ))}
-              </select>
-            )}
-          </div>
-
-          {!filteredList.length ? (
-            <div className="dx-empty-card">
-              <h3>{shared ? '暂无共享诊断' : '从一份试卷开始学情诊断'}</h3>
-              <p>
-                {shared
-                  ? '其他老师定向共享或按学科/班级/全校共享的诊断记录将显示在这里。'
-                  : '支持 PDF、JPG、PNG 混选导入；后台小批量多模态直读原图，每页仅发 1 次图，支持高效双栏核对与离线报告导出。'}
-              </p>
-            </div>
-          ) : (
-            <div className="dx-list-table">
-              {filteredList.map((item) => {
-                const isRunning = item.activeJob?.running;
-                const badgeCls = isRunning
-                  ? 'info'
-                  : item.status?.includes('完成')
-                    ? 'ok'
-                    : item.status?.includes('核对') || item.status?.includes('重试')
-                      ? 'warn'
-                      : '';
-                return (
-                  <div key={item.id} className="dx-list-item">
-                    <button
-                      className="dx-list-item-title"
-                      onClick={() =>
-                        void withBusy('打开诊断记录', async () => {
-                          openRecord(await apiJson<RecordData>(`?id=${encodeURIComponent(item.id)}`));
-                        })
-                      }
-                    >
-                      {item.title}
-                    </button>
-                    <span className="dx-badge">{item.subject || '未设学科'}</span>
-                    <span className={`dx-badge ${badgeCls}`}>
-                      {isRunning
-                        ? `${item.activeJob!.processedPages}/${item.activeJob!.totalPages} 页分析中`
-                        : item.status || '草稿'}
-                    </span>
-                    <small style={{ color: 'hsl(var(--muted-foreground))' }}>
-                      {new Date(item.date).toLocaleString()}
-                    </small>
-                    <div className="dx-row">
-                      <button
-                        onClick={() =>
-                          void withBusy('打开诊断记录', async () => {
-                            openRecord(await apiJson<RecordData>(`?id=${encodeURIComponent(item.id)}`));
-                          })
-                        }
-                      >
-                        {item.status?.includes('核对') ? '继续核对' : '查看'}
-                      </button>
-                      {!shared && (
-                        <button
-                          className="dx-danger"
-                          onClick={() => {
-                            if (!confirm('确认删除该诊断记录、原图缓存及全部版本，并撤销已有共享？')) return;
-                            void withBusy('删除记录', async () => {
-                              await apiJson(`?id=${encodeURIComponent(item.id)}`, 'DELETE');
-                              await refreshList();
-                            });
-                          }}
-                        >
-                          删除
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
+    return wrapWorkspace(
+      <DiagnosisLibraryMainView
+        navFilter={navFilter}
+        activePersonalFolderId={activePersonalFolderId}
+        activePublicFolderId={activePublicFolderId}
+        activeSharedFolderId={activeSharedFolderId}
+        onSelectPersonalFolder={(fid) => {
+          setActivePersonalFolderId(fid);
+          setActiveSharedFolderId(null);
+        }}
+        onSelectPublicFolder={(fid) => {
+          setActivePublicFolderId(fid);
+          setActiveSharedFolderId(null);
+        }}
+        onSelectSharedFolder={(fid) => setActiveSharedFolderId(fid)}
+        ownItems={ownItems}
+        sharedItemsById={sharedItemsById}
+        loading={listLoading}
+        error={listError}
+        query={query}
+        onQueryChange={setQuery}
+        subjectFilter={subjectFilter}
+        onSubjectFilterChange={setSubjectFilter}
+        statusFilter={statusFilter}
+        onStatusFilterChange={setStatusFilter}
+        personalFolders={personalFolders}
+        publicSchoolFolders={publicSchoolFolders}
+        publicSubjectFolders={publicSubjectFolders}
+        itemFolderMap={itemFolderMap}
+        ownerNamesByDiagnosisId={ownerNamesByDiagnosisId}
+        defaultOwnerName={principal?.displayName || '我'}
+        myShares={myShares}
+        receivedDiagnosisShares={receivedDiagnosisShares}
+        receivedFolderShares={receivedFolderShares}
+        canSeeTeacherShares={canSeeTeacherShares}
+        canShareItems={canShareItems}
+        canManagePublicFolders={canManagePublicFolders}
+        onRetry={() => void refreshList()}
+        onCreateDiagnosis={() => {
+          setCreateTargetFolderId(navFilter === 'mine' ? activePersonalFolderId : null);
+          const fresh = blankRecord();
+          fresh.body.subjectId = subjects.find((s) => s.name === '数学')?.id || '';
+          openRecord(fresh);
+        }}
+        onOpenDiagnosis={(diagId) =>
+          void withBusy('打开诊断记录', async () => {
+            openRecord(await apiJson<RecordData>(`?id=${encodeURIComponent(diagId)}`));
+          })
+        }
+        onRenameDiagnosis={async (item, nextTitle) => {
+          await apiJson(`?id=${encodeURIComponent(item.id)}`, 'PATCH', { title: nextTitle });
+          await refreshList();
+        }}
+        onDeleteDiagnosis={(item) => {
+          if (!confirm(`确认删除「${item.title}」的原图缓存及全部版本，并撤销已有共享？`)) return;
+          void withBusy('删除记录', async () => {
+            await apiJson(`?id=${encodeURIComponent(item.id)}`, 'DELETE');
+            await refreshList();
+          });
+        }}
+        onShareDiagnosis={(item) =>
+          setShareTarget({
+            resourceType: 'diagnosis',
+            resourceId: item.id,
+            resourceTitle: item.title,
+            resourceMeta: { subjectId: item.subjectId || '' },
+          })
+        }
+        onShareFolder={(folder) =>
+          setShareTarget({
+            resourceType: 'diagnosis_folder',
+            resourceId: folder.id,
+            resourceTitle: folder.name,
+            resourceMeta: folder.subjectId ? { subjectId: folder.subjectId } : {},
+          })
+        }
+        onDirectoryChanged={() => void refreshList()}
+        sidebarToggleSlot={sidebarToggleButton}
+      />,
     );
   }
 
@@ -856,19 +1256,19 @@ function DiagnosisWorkspace() {
       <div className="dx-form-grid">
         <label>
           学生姓名 / 代号 *
-          <input disabled={!editable} value={d.student} onChange={(e) => patchDraft({ student: e.target.value })} placeholder="如：王杨淑雅" />
+          <input disabled={!editable} value={d.student} onChange={(e) => patchDraft({ student: e.target.value })} placeholder="请输入学生姓名或代号" />
         </label>
         <label>
           年级
-          <input disabled={!editable} value={d.grade} onChange={(e) => patchDraft({ grade: e.target.value })} placeholder="如：九年级" />
+          <input disabled={!editable} value={d.grade} onChange={(e) => patchDraft({ grade: e.target.value })} placeholder="如：初三 / 高一" />
         </label>
         <label>
           考试名称 *
-          <input disabled={!editable} value={d.exam} onChange={(e) => patchDraft({ exam: e.target.value })} placeholder="如：期中测试" />
+          <input disabled={!editable} value={d.exam} onChange={(e) => patchDraft({ exam: e.target.value })} placeholder="如：第一学期期中考试" />
         </label>
         <label>
           阶段目标（可选）
-          <input disabled={!editable} value={d.target} onChange={(e) => patchDraft({ target: e.target.value })} placeholder="如：85分 或 80–90分" />
+          <input disabled={!editable} value={d.target} onChange={(e) => patchDraft({ target: e.target.value })} placeholder="如：80-85分（留空则不显示）" />
         </label>
         <label>
           学科
@@ -891,18 +1291,15 @@ function DiagnosisWorkspace() {
           报告模板
           <select
             disabled={!editable}
-            value={d.template}
-            onChange={(e) => void handleSwitchTemplate(e.target.value)}
+            value={TEMPLATES.includes(d.template as (typeof TEMPLATES)[number]) ? d.template : DEFAULT_TEMPLATE}
+            onChange={(e) => patchDraft({ template: e.target.value })}
           >
             {TEMPLATES.map((t) => (
-              <option key={t}>{t}</option>
+              <option key={t} value={t}>{t}</option>
             ))}
           </select>
         </label>
       </div>
-      <small style={{ color: 'hsl(var(--muted-foreground))' }}>
-        学科要点：{guides[d.subject] || guides.自定义}
-      </small>
       <div className="dx-row">
         <label className="dx-row" style={{ gap: 4 }}>
           <input type="checkbox" disabled={!editable} checked={d.png} onChange={(e) => patchDraft({ png: e.target.checked })} />
@@ -914,9 +1311,6 @@ function DiagnosisWorkspace() {
         </label>
         <span className="dx-badge">Markdown 日志 · 每次必出</span>
       </div>
-      <small style={{ color: 'hsl(var(--muted-foreground))' }}>
-        多模态小批量直读原图（每有效页仅发 1 次图），后台执行不因关窗中断；无原判无答案的主观题先自动评分并在核对页集中提示，补充后可跑第二版。
-      </small>
       <div className="dx-row" style={{ justifyContent: 'flex-end', marginTop: 4 }}>
         <button
           disabled={!editable}
@@ -938,8 +1332,18 @@ function DiagnosisWorkspace() {
             )
           }
         >
-          {hasVersions ? '保存并重新分析' : '开始诊断'}
+          {hasVersions ? '重新分析' : '开始诊断'}
         </button>
+        {hasVersions && rec.id && (
+          <button
+            className="dx-primary"
+            disabled={!editable}
+            title="仅按当前考试与报告设置重新输出报告，不调用模型"
+            onClick={() => void withBusy('重新生成报告', handleRegenerateReport)}
+          >
+            重新生成报告
+          </button>
+        )}
       </div>
     </div>
   );
@@ -948,10 +1352,11 @@ function DiagnosisWorkspace() {
   // STATE 2: IMPORT & SETUP VIEW (no analysis versions yet)
   // ==================================================================
   if (!hasVersions) {
-    return (
+    return wrapWorkspace(
       <div className="dx">
         <div className="dx-topbar">
           <div className="dx-topbar-left">
+            {sidebarToggleButton}
             <button onClick={() => { openRecord(null); void refreshList(); }}>‹ 返回列表</button>
             <h2 className="dx-title">{d.title || '新建学情诊断 · 导入与配置'}</h2>
           </div>
@@ -1023,11 +1428,12 @@ function DiagnosisWorkspace() {
   // ==================================================================
   // STATE 3: DETAIL WORKBENCH VIEW (Fixed Topbar + Dual-Pane Independent Scroll)
   // ==================================================================
-  return (
+  return wrapWorkspace(
     <div className="dx">
       {/* Compact Sticky Top Bar */}
       <div className="dx-topbar">
         <div className="dx-topbar-left">
+          {sidebarToggleButton}
           <button onClick={() => { openRecord(null); void refreshList(); }}>‹ 记录</button>
           <h2 className="dx-title" title={d.title}>{d.title}</h2>
           <select
@@ -1047,23 +1453,24 @@ function DiagnosisWorkspace() {
 
         <div className="dx-topbar-right">
           {mine && (
-            <select
-              title="切换展示模板（零模型调用）"
-              disabled={isRunning || !!busyMsg}
-              value={v?.template || d.template}
-              onChange={(e) => void handleSwitchTemplate(e.target.value)}
-            >
-              {TEMPLATES.map((t) => (
-                <option key={t}>{t}</option>
-              ))}
-            </select>
-          )}
-          {mine && (
             <button onClick={() => setSettingsDrawer(true)}>
               材料与设置 ({d.pages.length}页)
             </button>
           )}
-          {mine && <button onClick={() => setShareOpen(true)}>共享</button>}
+          {mine && (
+            <button
+              onClick={() =>
+                setShareTarget({
+                  resourceType: 'diagnosis',
+                  resourceId: rec.id,
+                  resourceTitle: d.title,
+                  resourceMeta: { subjectId: d.subjectId },
+                })
+              }
+            >
+              共享
+            </button>
+          )}
           {v && (
             <div className="dx-menu-wrap">
               <button className="dx-primary" onClick={() => setExportMenuOpen((o) => !o)}>
@@ -1079,7 +1486,7 @@ function DiagnosisWorkspace() {
                         void withBusy(`导出 ${fmt}`, () => saveFile(v, fmt));
                       }}
                     >
-                      下载 {fmt}
+                      {{ MD: '分析日志(MD)', HTML: '交互报告(HTML)', PNG: '手机长图(PNG)' }[fmt]}
                     </button>
                   ))}
                   <button
@@ -1371,18 +1778,6 @@ function DiagnosisWorkspace() {
                   </span>
                   <div className="dx-row">
                     <button onClick={() => setReviewFilter('ai')}>查看 AI 判卷题</button>
-                    {mine && (
-                      <button
-                        onClick={() => {
-                          setTeacherPrompt((t) =>
-                            `${t ? t + '\n' : ''}关于第 ${v.a.aiSubjectiveIds!.join('、')} 题评分标准补充：`,
-                          );
-                          promptInputRef.current?.focus();
-                        }}
-                      >
-                        补充标准跑第二版
-                      </button>
-                    )}
                   </div>
                 </div>
               )}
@@ -1570,7 +1965,7 @@ function DiagnosisWorkspace() {
                   disabled={!editable}
                   value={teacherPrompt}
                   onChange={(e) => setTeacherPrompt(e.target.value)}
-                  placeholder="多题自然语言补充说明（可与上方就地修改同时提交，零重传原图）。例如：第 12 题(2)写的是 x=3，给 2 分；选择题旁 -6 是整组扣分。"
+                  placeholder="多题自然语言补充说明。例如：第12题（2）写的是 x=3，给2分；选择题旁-6 是整组扣分。"
                 />
                 <div className="dx-row" style={{ justifyContent: 'space-between' }}>
                   <div className="dx-row">
@@ -1592,17 +1987,35 @@ function DiagnosisWorkspace() {
                       </button>
                     )}
                   </div>
-                  <button
-                    className="dx-primary"
-                    disabled={!editable}
-                    onClick={() =>
-                      void withBusy('提交纯文本重新分析', () =>
-                        startBackgroundDiagnosis({ action: 'reanalyze' }),
-                      )
-                    }
-                  >
-                    重新智能分析（零重传图）
-                  </button>
+                  <div className="dx-row">
+                    <button
+                      className={
+                        pendingCount === 0 && !teacherPrompt.trim() && confirmTotalDraft === null
+                          ? 'dx-primary'
+                          : undefined
+                      }
+                      disabled={isRunning}
+                      title="完成核对并进入交互报告或手机长图"
+                      onClick={() => void handleNextStep()}
+                    >
+                      下一步
+                    </button>
+                    <button
+                      className={
+                        pendingCount > 0 || Boolean(teacherPrompt.trim()) || confirmTotalDraft !== null
+                          ? 'dx-primary'
+                          : undefined
+                      }
+                      disabled={!editable}
+                      onClick={() =>
+                        void withBusy('提交纯文本重新分析', () =>
+                          startBackgroundDiagnosis({ action: 'reanalyze' }),
+                        )
+                      }
+                    >
+                      重新智能分析
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1625,17 +2038,6 @@ function DiagnosisWorkspace() {
           </div>
         </div>
       )}
-
-      {shareOpen && (
-        <ResourceShareDialog
-          open
-          onClose={() => setShareOpen(false)}
-          resourceId={rec.id}
-          resourceTitle={d.title}
-          resourceType="diagnosis"
-          resourceMeta={{ subjectId: d.subjectId }}
-        />
-      )}
-    </div>
+    </div>,
   );
 }

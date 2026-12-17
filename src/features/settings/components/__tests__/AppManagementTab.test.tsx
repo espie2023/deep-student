@@ -7,6 +7,7 @@ import {
   DEFAULT_DESKTOP_ICON_APP_IDS,
   DEFAULT_HIDDEN_APP_IDS,
   useWorkbenchAppConfigStore,
+  WORKBENCH_APP_CONFIG_STORAGE_KEY,
 } from '@/features/workbench';
 import { isAppAllowedForPrincipal } from '@/features/workbench/core/appScopePolicy';
 import { useWorkspaceAuthStore } from '@/features/workspace-auth';
@@ -62,7 +63,7 @@ describe('AppManagementTab and default workbench app config', () => {
     expect(DEFAULT_DESKTOP_ICON_APP_IDS).toEqual([
       'handout-studio',
       'exam',
-      'files',
+      'diagnosis',
     ]);
 
     // Hidden apps are blocked by default; visible apps remain allowed
@@ -71,6 +72,7 @@ describe('AppManagementTab and default workbench app config', () => {
     }
     expect(isAppAllowedForPrincipal('handout-studio', null)).toBe(true);
     expect(isAppAllowedForPrincipal('exam', null)).toBe(true);
+    expect(isAppAllowedForPrincipal('diagnosis', null)).toBe(true);
     expect(isAppAllowedForPrincipal('files', null)).toBe(true);
     expect(isAppAllowedForPrincipal('settings', null)).toBe(true);
   });
@@ -164,5 +166,43 @@ describe('AppManagementTab and default workbench app config', () => {
       appRegistry.unregister('chat');
       appRegistry.unregister('settings');
     }
+  });
+
+  it('migrates un-customized v1 persisted config to new desktop defaults while preserving customized config', async () => {
+    localStorage.setItem(
+      WORKBENCH_APP_CONFIG_STORAGE_KEY,
+      JSON.stringify({
+        state: {
+          hiddenAppIds: [...DEFAULT_HIDDEN_APP_IDS],
+          defaultDesktopAppIds: ['handout-studio', 'exam', 'files'],
+          updatedAt: null,
+        },
+        version: 1,
+      }),
+    );
+    await useWorkbenchAppConfigStore.persist.rehydrate();
+    expect(useWorkbenchAppConfigStore.getState().defaultDesktopAppIds).toEqual([
+      'handout-studio',
+      'exam',
+      'diagnosis',
+    ]);
+
+    localStorage.setItem(
+      WORKBENCH_APP_CONFIG_STORAGE_KEY,
+      JSON.stringify({
+        state: {
+          hiddenAppIds: [...DEFAULT_HIDDEN_APP_IDS],
+          defaultDesktopAppIds: ['handout-studio', 'files'],
+          updatedAt: '2026-12-11T10:00:00.000Z',
+        },
+        version: 1,
+      }),
+    );
+    await useWorkbenchAppConfigStore.persist.rehydrate();
+    expect(useWorkbenchAppConfigStore.getState().defaultDesktopAppIds).toEqual([
+      'handout-studio',
+      'files',
+    ]);
+    localStorage.removeItem(WORKBENCH_APP_CONFIG_STORAGE_KEY);
   });
 });

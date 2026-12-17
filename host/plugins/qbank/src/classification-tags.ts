@@ -26,3 +26,32 @@ export function completeClassificationTags(tags: string[]): string[] {
   }
   return [...ordinary];
 }
+
+const DATE_TAG_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Format local calendar date as YYYY-MM-DD for default question import/creation tags. */
+export function formatLocalDateTag(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/** Ensure a question tag array includes a YYYY-MM-DD date tag without duplicating an existing date tag. */
+export function appendImportDateTag(
+  tags: readonly string[] | null | undefined,
+  dateTag: string = formatLocalDateTag(),
+): string[] {
+  const result: string[] = [];
+  let hasDateTag = false;
+  for (const raw of tags ?? []) {
+    const clean = typeof raw === 'string' ? raw.trim() : '';
+    if (!clean) continue;
+    if (DATE_TAG_RE.test(clean)) hasDateTag = true;
+    if (!result.includes(clean)) result.push(clean);
+  }
+  if (!hasDateTag && dateTag) {
+    result.push(dateTag);
+  }
+  return result;
+}

@@ -10,6 +10,14 @@ import {
   diagnosisSwitchTemplate,
   diagnosisUploadPages,
 } from './diagnosis.ts';
+import {
+  createDiagnosisFolder,
+  deleteDiagnosisFolder,
+  listDiagnosisWorkspace,
+  listSharedDiagnosisFolderContents,
+  moveDiagnosisToFolder,
+  updateDiagnosisFolder,
+} from './diagnosis-folders.ts';
 import { DiagnosisTaskManager, type RunDiagnosisInput } from './diagnosis-runner.ts';
 import { isSameOriginRequest } from '../auth.ts';
 import { resolveRequestPrincipal, type WorkspaceAuthHttpContext } from '../workspace-auth/http-routes.ts';
@@ -21,6 +29,7 @@ import type {
   ErrorReasonType,
   MasteryStatus,
   MistakeOriginType,
+  QbankFolderScope,
   QuestionStatus,
   QuestionType,
   ShareableResourceType,
@@ -67,7 +76,11 @@ export async function handleWorkspaceTeachingHttp(
   pathname: string,
   ctx: WorkspaceTeachingHttpContext,
 ): Promise<boolean> {
-  if (!pathname.startsWith('/api/teaching/') && !pathname.startsWith('/api/resources/')) return false;
+  if (
+    !pathname.startsWith('/api/teaching/') &&
+    !pathname.startsWith('/api/resources/') &&
+    !pathname.startsWith('/api/qbank/')
+  ) return false;
 
   const method = (req.method ?? 'GET').toUpperCase();
   if (method !== 'GET' && !isSameOriginRequest(req, { trustProxy: ctx.authCtx.trustProxy })) {
@@ -96,7 +109,7 @@ export async function handleWorkspaceTeachingHttp(
   try {
     if (pathname === '/api/teaching/diagnoses') {
       if (!hasScope(principal, 'qbank:item:manage:own') && !hasScope(principal, 'admin:org:manage')) throw new TeachingError(403, '仅教师或管理员可使用学情诊断');
-      const body = method === 'POST' ? await readJsonBody(req, 48 * 1024 * 1024) : {};
+      const body = method === 'POST' || method === 'PATCH' ? await readJsonBody(req, 48 * 1024 * 1024) : {};
       sendJson(
         res,
         200,
@@ -104,6 +117,58 @@ export async function handleWorkspaceTeachingHttp(
           ctx.diagnosisTasks?.getJob(diagId) ?? null,
         ),
       );
+      return true;
+    }
+    if (pathname === '/api/teaching/diagnoses/workspace' && method === 'GET') {
+      sendJson(res, 200, listDiagnosisWorkspace(teachingStore, principal));
+      return true;
+    }
+    if (pathname === '/api/teaching/diagnoses/folders' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const scope: QbankFolderScope =
+        body.scope === 'school' || body.scope === 'subject' ? body.scope : 'personal';
+      const folder = createDiagnosisFolder(teachingStore, principal, {
+        scope,
+        name: String(body.name ?? ''),
+        parentId: typeof body.parentId === 'string' && body.parentId.trim() ? body.parentId : null,
+        subjectId: typeof body.subjectId === 'string' && body.subjectId.trim() ? body.subjectId : null,
+      });
+      sendJson(res, 201, { folder });
+      return true;
+    }
+    if (pathname === '/api/teaching/diagnoses/folders/move-item' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = moveDiagnosisToFolder(teachingStore, principal, {
+        diagnosisId: String(body.diagnosisId ?? ''),
+        folderId: typeof body.folderId === 'string' && body.folderId.trim() ? body.folderId : null,
+      });
+      sendJson(res, 200, result);
+      return true;
+    }
+    const sharedDiagFolderMatch = /^\/api\/teaching\/diagnoses\/folders\/([^/]+)\/shared-contents$/.exec(pathname);
+    if (sharedDiagFolderMatch && method === 'GET') {
+      const folderId = decodeURIComponent(sharedDiagFolderMatch[1]!);
+      sendJson(res, 200, listSharedDiagnosisFolderContents(teachingStore, principal, folderId));
+      return true;
+    }
+    const diagFolderMatch = /^\/api\/teaching\/diagnoses\/folders\/([^/]+)$/.exec(pathname);
+    if (diagFolderMatch && method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const folder = updateDiagnosisFolder(teachingStore, principal, decodeURIComponent(diagFolderMatch[1]!), {
+        ...(typeof body.name === 'string' ? { name: body.name } : {}),
+        ...(body.parentId !== undefined
+          ? { parentId: typeof body.parentId === 'string' && body.parentId.trim() ? body.parentId : null }
+          : {}),
+        ...(body.subjectId !== undefined
+          ? { subjectId: typeof body.subjectId === 'string' && body.subjectId.trim() ? body.subjectId : null }
+          : {}),
+      });
+      sendJson(res, 200, { folder });
+      return true;
+    }
+    if (diagFolderMatch && method === 'DELETE') {
+      deleteDiagnosisFolder(teachingStore, principal, decodeURIComponent(diagFolderMatch[1]!));
+      sendJson(res, 200, { ok: true });
       return true;
     }
     if (pathname === '/api/teaching/diagnoses/pages' && method === 'POST') {
@@ -138,6 +203,10 @@ export async function handleWorkspaceTeachingHttp(
         res,
         200,
         diagnosisSwitchTemplate(teachingStore, principal, diagId, {
+          ...(typeof body.student === 'string' ? { student: body.student } : {}),
+          ...(typeof body.grade === 'string' ? { grade: body.grade } : {}),
+          ...(typeof body.exam === 'string' ? { exam: body.exam } : {}),
+          ...(typeof body.target === 'string' ? { target: body.target } : {}),
           ...(typeof body.template === 'string' ? { template: body.template } : {}),
           ...(typeof body.png === 'boolean' ? { png: body.png } : {}),
           ...(typeof body.html === 'boolean' ? { html: body.html } : {}),
@@ -277,6 +346,99 @@ export async function handleWorkspaceTeachingHttp(
     const resRevokeMatch = /^\/api\/resources\/shares\/([^/]+)\/revoke$/.exec(pathname);
     if (resRevokeMatch && method === 'POST') {
       teachingStore.revokeShare(principal, decodeURIComponent(resRevokeMatch[1]!));
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    // ------------------------------------------------------------------ QBank Folders & Public Directories (Scheme C)
+    if (pathname === '/api/qbank/workspace' && method === 'GET') {
+      const rawExamIds = url.searchParams.get('examIds') ?? '';
+      const examIds = rawExamIds ? rawExamIds.split(',').map((s) => s.trim()).filter(Boolean) : [];
+      const payload = teachingStore.listQbankWorkspace(principal, { examIds });
+      sendJson(res, 200, payload);
+      return true;
+    }
+
+    if (pathname === '/api/qbank/folders' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const rawScope = String(body.scope ?? 'personal');
+      const scope: QbankFolderScope =
+        rawScope === 'school' || rawScope === 'subject' ? rawScope : 'personal';
+      const folder = teachingStore.createQbankFolder(principal, {
+        scope,
+        name: String(body.name ?? ''),
+        parentId: typeof body.parentId === 'string' ? body.parentId : null,
+        subjectId: typeof body.subjectId === 'string' ? body.subjectId : null,
+      });
+      sendJson(res, 201, { folder });
+      return true;
+    }
+
+    if (pathname === '/api/qbank/folders/move-exam' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = teachingStore.moveExamToQbankFolder(principal, {
+        examId: String(body.examId ?? ''),
+        folderId: typeof body.folderId === 'string' && body.folderId.trim() ? body.folderId : null,
+        examTitle: typeof body.examTitle === 'string' ? body.examTitle : undefined,
+        updatedAt: typeof body.updatedAt === 'string' ? body.updatedAt : undefined,
+      });
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    if (pathname === '/api/qbank/folders/sync-exams' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const rawItems = Array.isArray(body.items) ? body.items : [];
+      const items = rawItems
+        .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+        .map((entry) => ({
+          examId: String(entry.examId ?? ''),
+          examTitle: String(entry.examTitle ?? ''),
+          updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : undefined,
+        }));
+      teachingStore.syncQbankExamDirectoryEntries(principal, items);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    const sharedFolderContentsMatch = /^\/api\/qbank\/folders\/([^/]+)\/shared-contents$/.exec(pathname);
+    if (sharedFolderContentsMatch && method === 'GET') {
+      const payload = teachingStore.listSharedFolderContents(
+        principal,
+        decodeURIComponent(sharedFolderContentsMatch[1]!),
+      );
+      sendJson(res, 200, payload);
+      return true;
+    }
+
+    const qbankFolderMatch = /^\/api\/qbank\/folders\/([^/]+)$/.exec(pathname);
+    if (qbankFolderMatch && method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const folder = teachingStore.updateQbankFolder(
+        principal,
+        decodeURIComponent(qbankFolderMatch[1]!),
+        {
+          name: typeof body.name === 'string' ? body.name : undefined,
+          parentId:
+            body.parentId === null
+              ? null
+              : typeof body.parentId === 'string'
+                ? body.parentId
+                : undefined,
+          subjectId:
+            body.subjectId === null
+              ? null
+              : typeof body.subjectId === 'string'
+                ? body.subjectId
+                : undefined,
+        },
+      );
+      sendJson(res, 200, { folder });
+      return true;
+    }
+
+    if (qbankFolderMatch && method === 'DELETE') {
+      teachingStore.deleteQbankFolder(principal, decodeURIComponent(qbankFolderMatch[1]!));
       sendJson(res, 200, { ok: true });
       return true;
     }

@@ -16,6 +16,7 @@ export interface UserSummary {
 
 export type ShareableResourceType =
   | 'diagnosis'
+  | 'diagnosis_folder'
   | 'question'
   | 'exam'
   | 'exam_sheet'
@@ -96,7 +97,90 @@ export interface EnrichedResourceShareItem extends ResourceShareItem {
   targetClassName: string | null;
   targetSubjectName: string | null;
   targetGradeName: string | null;
+  targetFolderId?: string | null;
+  targetFolderName?: string | null;
   category: 'class' | 'school' | 'teacher';
+}
+
+export type QbankFolderScope = 'personal' | 'school' | 'subject';
+
+export interface QbankFolderItem {
+  id: string;
+  schoolId: string;
+  scope: QbankFolderScope;
+  ownerId: string;
+  ownerName: string;
+  parentId: string | null;
+  subjectId: string | null;
+  subjectName: string | null;
+  name: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+  shareCount?: number;
+}
+
+export interface QbankFolderExamEntry {
+  examId: string;
+  examTitle: string;
+  folderId: string | null;
+  ownerId: string;
+  ownerName: string;
+  updatedAt: string;
+}
+
+export interface QbankWorkspaceDirectoryPayload {
+  personalFolders: QbankFolderItem[];
+  publicSchoolFolders: QbankFolderItem[];
+  publicSubjectFolders: QbankFolderItem[];
+  itemFolderMap: Record<string, string | null>;
+  ownerNamesByExamId: Record<string, string>;
+  myShares: EnrichedResourceShareItem[];
+  receivedExamShares: EnrichedResourceShareItem[];
+  receivedFolderShares: EnrichedResourceShareItem[];
+  canManagePublicFolders: boolean;
+}
+
+export interface SharedFolderContentsPayload {
+  folder: QbankFolderItem;
+  breadcrumbs: Array<{ id: string; name: string }>;
+  subfolders: QbankFolderItem[];
+  exams: QbankFolderExamEntry[];
+  grantShare: EnrichedResourceShareItem | null;
+}
+
+export interface DiagnosisFolderItemEntry {
+  diagnosisId: string;
+  title: string;
+  status: string;
+  subject: string;
+  grade: string;
+  student: string;
+  exam: string;
+  folderId: string | null;
+  ownerId: string;
+  ownerName: string;
+  updatedAt: string;
+}
+
+export interface DiagnosisWorkspaceDirectoryPayload {
+  personalFolders: QbankFolderItem[];
+  publicSchoolFolders: QbankFolderItem[];
+  publicSubjectFolders: QbankFolderItem[];
+  itemFolderMap: Record<string, string | null>;
+  ownerNamesByDiagnosisId: Record<string, string>;
+  myShares: EnrichedResourceShareItem[];
+  receivedDiagnosisShares: EnrichedResourceShareItem[];
+  receivedFolderShares: EnrichedResourceShareItem[];
+  canManagePublicFolders: boolean;
+}
+
+export interface SharedDiagnosisFolderContentsPayload {
+  folder: QbankFolderItem;
+  breadcrumbs: Array<{ id: string; name: string }>;
+  subfolders: QbankFolderItem[];
+  diagnoses: DiagnosisFolderItemEntry[];
+  grantShare: EnrichedResourceShareItem | null;
 }
 
 export interface AdminAssignmentOverviewItem extends AssignmentItem {
@@ -455,6 +539,88 @@ export const teachingApi = {
     }),
   revokeResourceShare: (shareId: string) =>
     reqJson<{ ok: true }>(`/api/resources/shares/${encodeURIComponent(shareId)}/revoke`, { method: 'POST' }),
+
+  // QBank Folders, Public Directories & Dynamic Folder Sharing
+  getQbankWorkspaceDirectory: (examIds?: readonly string[]) => {
+    const qs = new URLSearchParams();
+    if (examIds && examIds.length > 0) qs.set('examIds', examIds.join(','));
+    const q = qs.toString();
+    return reqJson<QbankWorkspaceDirectoryPayload>(`/api/qbank/workspace${q ? `?${q}` : ''}`);
+  },
+  createQbankFolder: (input: {
+    scope?: QbankFolderScope;
+    name: string;
+    parentId?: string | null;
+    subjectId?: string | null;
+  }) =>
+    reqJson<{ folder: QbankFolderItem }>('/api/qbank/folders', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  updateQbankFolder: (
+    folderId: string,
+    patch: { name?: string; parentId?: string | null; subjectId?: string | null },
+  ) =>
+    reqJson<{ folder: QbankFolderItem }>(`/api/qbank/folders/${encodeURIComponent(folderId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteQbankFolder: (folderId: string) =>
+    reqJson<{ ok: true }>(`/api/qbank/folders/${encodeURIComponent(folderId)}`, { method: 'DELETE' }),
+  moveExamToQbankFolder: (input: {
+    examId: string;
+    folderId: string | null;
+    examTitle?: string;
+    updatedAt?: string;
+  }) =>
+    reqJson<{ examId: string; folderId: string | null; inheritedShares: EnrichedResourceShareItem[] }>(
+      '/api/qbank/folders/move-exam',
+      { method: 'POST', body: JSON.stringify(input) },
+    ),
+  syncQbankExamDirectoryEntries: (items: Array<{ examId: string; examTitle: string; updatedAt?: string }>) =>
+    reqJson<{ ok: true }>('/api/qbank/folders/sync-exams', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    }),
+  getSharedFolderContents: (folderId: string) =>
+    reqJson<SharedFolderContentsPayload>(
+      `/api/qbank/folders/${encodeURIComponent(folderId)}/shared-contents`,
+    ),
+
+  // Diagnosis Folders, Public Directories & Dynamic Folder Sharing
+  getDiagnosisWorkspaceDirectory: () =>
+    reqJson<DiagnosisWorkspaceDirectoryPayload>('/api/teaching/diagnoses/workspace'),
+  createDiagnosisFolder: (input: {
+    scope?: QbankFolderScope;
+    name: string;
+    parentId?: string | null;
+    subjectId?: string | null;
+  }) =>
+    reqJson<{ folder: QbankFolderItem }>('/api/teaching/diagnoses/folders', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  updateDiagnosisFolder: (
+    folderId: string,
+    patch: { name?: string; parentId?: string | null; subjectId?: string | null },
+  ) =>
+    reqJson<{ folder: QbankFolderItem }>(`/api/teaching/diagnoses/folders/${encodeURIComponent(folderId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteDiagnosisFolder: (folderId: string) =>
+    reqJson<{ ok: true }>(`/api/teaching/diagnoses/folders/${encodeURIComponent(folderId)}`, {
+      method: 'DELETE',
+    }),
+  moveDiagnosisToFolder: (input: { diagnosisId: string; folderId: string | null }) =>
+    reqJson<{ diagnosisId: string; folderId: string | null; inheritedShares: EnrichedResourceShareItem[] }>(
+      '/api/teaching/diagnoses/folders/move-item',
+      { method: 'POST', body: JSON.stringify(input) },
+    ),
+  getSharedDiagnosisFolderContents: (folderId: string) =>
+    reqJson<SharedDiagnosisFolderContentsPayload>(
+      `/api/teaching/diagnoses/folders/${encodeURIComponent(folderId)}/shared-contents`,
+    ),
 
   // Admin Campus-Wide Teaching Governance
   listAdminShares: (params?: {

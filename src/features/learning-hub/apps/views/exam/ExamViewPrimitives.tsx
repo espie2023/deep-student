@@ -27,6 +27,23 @@ export type ViewMode =
   | 'csvImport'
   | 'papers';
 
+/**
+ * 教师端优先阶段：屏蔽题库列表、做题页、错题、复习计划、统计视图以及顶栏掌握率/正确率摘要。
+ * 仅做 UI 入口与路由屏蔽，不删除底层组件与逻辑代码，后续置为 false 即可完整恢复。
+ */
+export const HIDE_STUDENT_EXAM_VIEWS = true;
+
+export const DEFAULT_EXAM_VIEW_MODE: ViewMode = HIDE_STUDENT_EXAM_VIEWS ? 'manage' : 'list';
+
+export const HIDDEN_EXAM_VIEW_MODES: ReadonlySet<ViewMode> = new Set<ViewMode>([
+  'list',
+  'practice',
+  'launcher',
+  'review',
+  'sm2',
+  'stats',
+]);
+
 export type LauncherRequestedMode = 'by_tag' | 'timed' | 'mock_exam' | 'daily' | 'paper';
 export type DraftSource = 'practice' | 'inlineEditor';
 

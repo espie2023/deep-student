@@ -76,6 +76,10 @@ interface QuestionBankManageViewProps {
   onViewHistory?: (questionId: string) => void;
   examId?: string;
   onQuestionUpdated?: () => void | Promise<void>;
+  /** 外部递增触发打开行内创建编辑器（如顶栏「添加题目 → 手动建题」） */
+  createRequestKey?: number;
+  onCreateQuestion?: (question: Question) => void | Promise<void>;
+  onDraftDirtyChange?: (dirty: boolean) => void;
   onFilterChange?: (filters: QuestionFilters) => void;
   /** CSV 导入按钮点击回调 */
   onCsvImport?: () => void;
@@ -147,6 +151,9 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
   onViewHistory,
   examId,
   onQuestionUpdated,
+  createRequestKey,
+  onCreateQuestion,
+  onDraftDirtyChange,
   onFilterChange,
   onCsvImport,
   onCsvExport,
@@ -164,7 +171,27 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
   // 移动端卡片操作区行内展开的题目 id（一次只展开一张卡）
   const [expandedActionId, setExpandedActionId] = useState<string | null>(null);
   const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
+  const [creatingInline, setCreatingInline] = useState(false);
+  const prevCreateRequestKeyRef = useRef<number | undefined>(createRequestKey);
   const editingQuestion = editingQuestionId ? questions.find((q) => q.id === editingQuestionId) ?? null : null;
+
+  useEffect(() => {
+    setEditingQuestionId(null);
+    setCreatingInline(false);
+    onDraftDirtyChange?.(false);
+  }, [examId, onDraftDirtyChange]);
+
+  useEffect(() => {
+    if (createRequestKey && createRequestKey !== prevCreateRequestKeyRef.current) {
+      prevCreateRequestKeyRef.current = createRequestKey;
+      setEditingQuestionId(null);
+      setCreatingInline(true);
+    }
+  }, [createRequestKey]);
+
+  useEffect(() => () => {
+    onDraftDirtyChange?.(false);
+  }, [onDraftDirtyChange]);
   
   // 内联二次确认状态（吸底确认条，桌面/移动端统一，不用模态框）
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -673,8 +700,30 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
         )}
       </div>
 
-      {/* 行内题目编辑器（从管理列表点击「编辑」展开） */}
-      {editingQuestion && (
+      {/* 行内题目编辑器（从顶栏「手动新建」或管理列表「编辑」展开） */}
+      {creatingInline && examId ? (
+        <div className="flex-shrink-0 border-b border-border/40 bg-muted/15 p-3 max-h-[65vh] overflow-y-auto">
+          <QuestionInlineEditor
+            question={null}
+            mode="create"
+            examId={examId}
+            onCreate={async (question) => {
+              if (onCreateQuestion) {
+                await onCreateQuestion(question);
+              } else {
+                await onQuestionUpdated?.();
+              }
+              setCreatingInline(false);
+              onDraftDirtyChange?.(false);
+            }}
+            onCancel={() => {
+              setCreatingInline(false);
+              onDraftDirtyChange?.(false);
+            }}
+            onDirtyChange={onDraftDirtyChange}
+          />
+        </div>
+      ) : editingQuestion && (
         <div className="flex-shrink-0 border-b border-border/40 bg-muted/15 p-3 max-h-[65vh] overflow-y-auto">
           <QuestionInlineEditor
             question={editingQuestion}
@@ -683,8 +732,13 @@ export const QuestionBankManageView: React.FC<QuestionBankManageViewProps> = ({
             onSave={async () => {
               await onQuestionUpdated?.();
               setEditingQuestionId(null);
+              onDraftDirtyChange?.(false);
             }}
-            onCancel={() => setEditingQuestionId(null)}
+            onCancel={() => {
+              setEditingQuestionId(null);
+              onDraftDirtyChange?.(false);
+            }}
+            onDirtyChange={onDraftDirtyChange}
           />
         </div>
       )}

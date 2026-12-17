@@ -4,9 +4,10 @@ import { TeachingError, type WorkspaceTeachingStore } from './store.ts';
 import {
   guides,
   markdown,
+  needsTeacherReview,
   normalizeQuestionId,
   reconcileLocalMarks,
-  totals,
+  round,
   validate,
   type BackgroundJobState,
   type Draft,
@@ -174,6 +175,79 @@ function isRetryableNetworkError(error: unknown): boolean {
     msg,
   );
 }
+
+/**
+ * Automatically locates a standard rectangular OMR multiple-choice box on an answer-card scan
+ * and produces a crisp enlarged JPEG crop (`width=1600`) so vision models read dense multi-column
+ * bubbles and small margin scores accurately within the same single extract_facts request.
+ * Returns null gracefully for non-OMR pages, small images, or mock test buffers.
+ */
+async function extractOmrZoomCrop(imageBase64: string): Promise<string | null> {
+  if (!imageBase64 || imageBase64.length < 4000) return null;
+  try {
+    const rawBuf = Buffer.from(imageBase64, 'base64');
+    const sharpMod = (await import('sharp')) as { default?: typeof import('sharp') };
+    const sharpFn = sharpMod.default ?? (sharpMod as unknown as typeof import('sharp'));
+    if (typeof sharpFn !== 'function') return null;
+    const { data, info } = await sharpFn(rawBuf).greyscale().raw().toBuffer({ resolveWithObject: true });
+    const w = info.width;
+    const h = info.height;
+    if (w < 600 || h < 800) return null;
+
+    const x0 = Math.floor(w * 0.12);
+    const x1 = Math.floor(w * 0.88);
+    const span = x1 - x0;
+    const hLines: number[] = [];
+    for (let y = Math.floor(h * 0.15); y < Math.floor(h * 0.85); y += 2) {
+      let hit = 0;
+      for (let x = x0; x < x1; x += 2) {
+        let dark = false;
+        for (let dy = -5; dy <= 5; dy++) {
+          if (data[(y + dy) * w + x]! < 160) {
+            dark = true;
+            break;
+          }
+        }
+        if (dark) hit++;
+      }
+      if (hit / (span / 2) > 0.72) {
+        if (!hLines.length || y - hLines[hLines.length - 1]! > 18) hLines.push(y);
+      }
+    }
+
+    for (let i = 0; i < hLines.length - 1; i++) {
+      const y1 = hLines[i]!;
+      const y2 = hLines[i + 1]!;
+      const bh = y2 - y1;
+      if (y1 >= h * 0.3 && y2 <= h * 0.65 && bh >= h * 0.06 && bh <= h * 0.24) {
+        let darkInside = 0;
+        let totalInside = 0;
+        for (let y = y1 + 12; y < y2 - 12; y += 3) {
+          for (let x = x0; x < x1; x += 3) {
+            totalInside++;
+            if (data[y * w + x]! < 140) darkInside++;
+          }
+        }
+        const ratio = totalInside ? darkInside / totalInside : 0;
+        if (ratio >= 0.01 && ratio <= 0.35) {
+          const top = Math.max(0, y1 - 16);
+          const height = Math.min(h - top, bh + 32);
+          const left = Math.floor(w * 0.08);
+          const width = Math.min(w - left, Math.floor(w * 0.84));
+          const cropped = await sharpFn(rawBuf)
+            .extract({ left, top, width, height })
+            .resize({ width: 1600 })
+            .jpeg({ quality: 92 })
+            .toBuffer();
+          return cropped.toString('base64');
+        }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 function summarizePageFacts(pf: PageFacts): string {
   const itemIds = (pf.items ?? []).map((i) => i.id).filter(Boolean);
   const zoneNames = (pf.zones ?? []).map((z) => z.name).filter(Boolean);
@@ -337,7 +411,7 @@ export class DiagnosisTaskManager {
     if (!row) throw new Error('诊断记录已被删除');
 
     const draft = JSON.parse(row.body) as Draft;
-    if (typeof input.template === 'string' && input.template.trim()) draft.template = input.template.trim();
+    draft.template = '失分分析与提分方案';
     if (typeof input.target === 'string') draft.target = input.target;
     if (typeof input.png === 'boolean') draft.png = input.png;
     if (typeof input.html === 'boolean') draft.html = input.html;
@@ -345,8 +419,13 @@ export class DiagnosisTaskManager {
 
     const pages: PageRef[] = Array.isArray(draft.pages) ? draft.pages : [];
     const audit: RequestAuditEntry[] = [];
+    const teacherPrompt = (input.teacherPrompt ?? '').trim();
     const reextractSet = new Set(input.reextractHashes ?? []);
     const isReanalyzeOnly = input.action === 'reanalyze' && reextractSet.size === 0;
+    const upsertCache = db.prepare(
+      'INSERT INTO diagnosis_fact_cache(diagnosis_id, cache_key, page_hash, rotation, model, facts_json, meta_json, updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(diagnosis_id, cache_key) DO UPDATE SET model=excluded.model, facts_json=excluded.facts_json, meta_json=excluded.meta_json, updated_at=excluded.updated_at',
+    );
+    const isMixedFileName = (name: string) => /答题卡|卡/.test(name) && /试卷|问卷|试题|卷/.test(name);
 
     // ------------------------------------------------------------------
     // Stage 1: Small-batch Multimodal Fact Extraction (max 1 image / page)
@@ -386,21 +465,11 @@ export class DiagnosisTaskManager {
       updatedAt: new Date().toISOString(),
     };
 
-    if (pendingPages.length > 0) {
-      if (isReanalyzeOnly) {
-        // Re-analysis after teacher revision should NEVER silently resend images unless cache is genuinely absent
-        // Check if legacy OCR-only record lacks visual cache
-        const hasAnyCache = cacheHits > 0;
-        if (!hasAnyCache && draft.history.length > 0) {
-          throw new Error('当前旧版记录尚未建立多模态视觉缓存，请点击「首次建立视觉缓存 / 重识别」确认后再上传原图');
-        }
-      }
-
-      const batches = chunkPages(pendingPages.map((x) => ({ ...x, role: x.ref.role })));
-      const upsertCache = db.prepare(
-        'INSERT INTO diagnosis_fact_cache(diagnosis_id, cache_key, page_hash, rotation, model, facts_json, meta_json, updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(diagnosis_id, cache_key) DO UPDATE SET model=excluded.model, facts_json=excluded.facts_json, meta_json=excluded.meta_json, updated_at=excluded.updated_at',
-      );
-
+    const extractPageBatches = async (
+      targets: Array<{ pageNo: number; ref: PageRef; cacheKey: string }>,
+      visualHint: string,
+    ) => {
+      const batches = chunkPages(targets.map((x) => ({ ...x, role: x.ref.role })));
       for (const [batchIdx, batch] of batches.entries()) {
         if (signal.aborted) throw new Error('任务已取消');
         const batchPagesPayload: Array<{
@@ -410,19 +479,23 @@ export class DiagnosisTaskManager {
           role: string;
           imageBase64: string;
           mime: string;
+          omrCropBase64?: string;
         }> = [];
         for (const item of batch) {
           const blob = db
             .prepare('SELECT page_hash, mime, image_data FROM diagnosis_pages WHERE diagnosis_id=? AND page_hash=?')
             .get(diagnosisId, item.ref.hash) as PageBlobRow | undefined;
           if (!blob) throw new Error(`第 ${item.pageNo} 页（${item.ref.name}）原图缺失，请重新导入该页`);
+          const resolvedRole = isMixedFileName(item.ref.name) ? '自动识别' : item.ref.role;
+          const omrCropBase64 = resolvedRole !== '试卷' ? await extractOmrZoomCrop(blob.image_data) : null;
           batchPagesPayload.push({
             page: item.pageNo,
             hash: item.ref.hash,
             name: item.ref.name,
-            role: item.ref.role,
+            role: resolvedRole,
             imageBase64: blob.image_data,
             mime: blob.mime || 'image/jpeg',
+            ...(omrCropBase64 ? { omrCropBase64 } : {}),
           });
         }
 
@@ -438,6 +511,7 @@ export class DiagnosisTaskManager {
             action: 'extract_facts',
             subject: draft.subject,
             grade: draft.grade,
+            ...(visualHint ? { teacherVisualHint: visualHint } : {}),
             pages: batchPagesPayload,
           },
           p,
@@ -471,9 +545,12 @@ export class DiagnosisTaskManager {
           for (const [offset, item] of batch.entries()) {
             const matched =
               rawPages.find((rp) => Number(rp.page) === item.pageNo) ?? rawPages[offset];
-            // Preserve explicit user/filename role (`试卷` or `答题卡`) so exam sheets are never mispromoted to answer cards
+            // Preserve unambiguous user/filename role (`试卷` or `答题卡`),
+            // but NEVER force `答题卡` on combined files like `试卷及答题卡.pdf` where per-page VLM detection is authoritative.
             const explicitRole =
-              item.ref.role === '试卷' || item.ref.role === '答题卡' ? item.ref.role : '';
+              !isMixedFileName(item.ref.name) && (item.ref.role === '试卷' || item.ref.role === '答题卡')
+                ? item.ref.role
+                : '';
             const pageFact: PageFacts = {
               page: item.pageNo,
               hash: item.ref.hash,
@@ -500,14 +577,26 @@ export class DiagnosisTaskManager {
 
         job.state = {
           ...job.state,
-          processedPages: job.state.processedPages + batch.length,
+          processedPages: Math.min(pages.length, job.state.processedPages + batch.length),
           sentImages: job.state.sentImages + batchPagesPayload.length,
           updatedAt: new Date().toISOString(),
         };
       }
+    };
+
+    if (pendingPages.length > 0) {
+      if (isReanalyzeOnly) {
+        // Re-analysis after teacher revision should NEVER silently resend images unless cache is genuinely absent
+        // Check if legacy OCR-only record lacks visual cache
+        const hasAnyCache = cacheHits > 0;
+        if (!hasAnyCache && draft.history.length > 0) {
+          throw new Error('当前旧版记录尚未建立多模态视觉缓存，请点击「首次建立视觉缓存 / 重识别」确认后再上传原图');
+        }
+      }
+      await extractPageBatches(pendingPages, input.action === 'reextract' ? teacherPrompt : '');
     }
 
-    const orderedFacts = pages
+    let orderedFacts = pages
       .map((_, i) => factsByPage.get(i + 1))
       .filter((x): x is PageFacts => Boolean(x));
 
@@ -523,19 +612,51 @@ export class DiagnosisTaskManager {
     // ------------------------------------------------------------------
     // Stage 2: Pure-text Revision Parsing & Semantic Alignment (0 images)
     // ------------------------------------------------------------------
-    const teacherPrompt = (input.teacherPrompt ?? '').trim();
+    const prevVersion = draft.history.at(-1)?.a;
+    const isTeacherSource = (src: string) =>
+      src.includes('教师修订') || src.includes('教师就地修订') || src.includes('教师补充说明');
+    const prevRevisedById = new Map(
+      (prevVersion?.rows ?? [])
+        .filter((row) => row.revised || isTeacherSource(row.source))
+        .map((row) => [normalizeQuestionId(row.id), row]),
+    );
+
     const inlineEdits: InlineEdit[] = Array.isArray(input.inlineEdits) ? input.inlineEdits : [];
-    const revisions: RevisionPatch[] = inlineEdits.map((e) => ({
-      id: e.id,
-      ...(e.answer !== undefined ? { answer: e.answer } : {}),
-      ...(e.score !== undefined ? { score: e.score } : {}),
-      ...(e.max !== undefined ? { max: e.max } : {}),
-      ...(e.topic !== undefined ? { topic: e.topic } : {}),
-      ...(e.markMeaning !== undefined ? { markMeaning: e.markMeaning } : {}),
-      ...(e.confirmOk !== undefined ? { confirmOk: e.confirmOk } : {}),
-      ...(e.note ? { note: e.note } : {}),
-      source: '教师就地修订',
-    }));
+    const revisions: RevisionPatch[] = inlineEdits.map((e) => {
+      const nid = normalizeQuestionId(e.id) || e.id;
+      const oldRow = prevRevisedById.get(nid);
+      return {
+        id: nid,
+        ...(e.answer !== undefined
+          ? { answer: e.answer }
+          : oldRow?.answer !== undefined
+            ? { answer: oldRow.answer }
+            : {}),
+        ...(e.score !== undefined
+          ? { score: e.score }
+          : oldRow?.score !== undefined && oldRow?.score !== null
+            ? { score: oldRow.score }
+            : {}),
+        ...(e.max !== undefined
+          ? { max: e.max }
+          : oldRow?.max !== undefined && oldRow?.max !== null
+            ? { max: oldRow.max }
+            : {}),
+        ...(e.topic !== undefined
+          ? { topic: e.topic }
+          : oldRow?.topic
+            ? { topic: oldRow.topic }
+            : {}),
+        ...(e.markMeaning !== undefined
+          ? { markMeaning: e.markMeaning }
+          : oldRow?.mark
+            ? { markMeaning: oldRow.mark }
+            : {}),
+        ...(e.confirmOk !== undefined ? { confirmOk: e.confirmOk } : {}),
+        ...(e.note ? { note: e.note } : oldRow?.why ? { note: oldRow.why } : {}),
+        source: '教师就地修订',
+      };
+    });
 
     let confirmedTotal: number | null =
       typeof input.confirmTotal === 'number' && Number.isFinite(input.confirmTotal)
@@ -551,7 +672,7 @@ export class DiagnosisTaskManager {
       job.state = {
         ...job.state,
         stage: 'parse_revisions',
-        stageLabel: teacherPrompt ? '纯文本解析教师补充说明与题号对齐（零图片）…' : '纯文本核对跨页与卷卡异号对齐（零图片）…',
+        stageLabel: '纯文本解析教师补充说明与题号对齐（零图片）…',
         updatedAt: new Date().toISOString(),
       };
       const { data: parseResp, retries: parseRetries } = await this.callDiagnosisCommand(
@@ -604,7 +725,7 @@ export class DiagnosisTaskManager {
       }
       if (Array.isArray(parsed.patches)) {
         for (const rawPatch of parsed.patches as Array<Record<string, unknown>>) {
-          const pid = String(rawPatch.id ?? '').trim();
+          const pid = normalizeQuestionId(rawPatch.id);
           if (!pid) continue;
           revisions.push({
             id: pid,
@@ -622,22 +743,72 @@ export class DiagnosisTaskManager {
           });
         }
       }
+
+      // Targeted single-page visual re-extraction (max 2 answer-card pages) ONLY when teacher's
+      // natural-language convention explicitly exposes missing/corrupted visual marks in cache.
+      const flaggedPages = Array.isArray(parsed.reextractPages)
+        ? [...new Set(parsed.reextractPages.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= pages.length))]
+            .slice(0, 2)
+        : [];
+      if (isReanalyzeOnly && flaggedPages.length > 0) {
+        const reextractTargets = flaggedPages
+          .map((pageNo) => {
+            const ref = pages[pageNo - 1];
+            if (!ref) return null;
+            return { pageNo, ref, cacheKey: cacheKeyOf(ref.hash, ref.rotation ?? 0) };
+          })
+          .filter((x): x is { pageNo: number; ref: PageRef; cacheKey: string } => Boolean(x));
+        if (reextractTargets.length > 0) {
+          const reason = typeof parsed.reextractReason === 'string' ? parsed.reextractReason.trim() : '';
+          job.state = {
+            ...job.state,
+            stage: 'extract_facts',
+            stageLabel: `按教师口径精准重读第 ${reextractTargets.map((t) => t.pageNo).join('、')} 页原图${reason ? `（${reason}）` : ''}…`,
+            updatedAt: new Date().toISOString(),
+          };
+          await extractPageBatches(reextractTargets, teacherPrompt);
+          orderedFacts = pages
+            .map((_, i) => factsByPage.get(i + 1))
+            .filter((x): x is PageFacts => Boolean(x));
+          // Drop stale Stage-2 ambiguous patches, stale patches targeting re-extracted page items,
+          // and stale parseIssues that were solely produced from the outdated visual cache
+          const refreshedItemIds = new Set<string>();
+          for (const t of reextractTargets) {
+            for (const it of factsByPage.get(t.pageNo)?.items ?? []) {
+              const nid = normalizeQuestionId(it.id);
+              if (nid) refreshedItemIds.add(nid);
+            }
+          }
+          for (let i = revisions.length - 1; i >= 0; i--) {
+            const rev = revisions[i]!;
+            if (rev.source === '教师补充说明' && (rev.ambiguous || refreshedItemIds.has(normalizeQuestionId(rev.id)))) {
+              revisions.splice(i, 1);
+            }
+          }
+          parseIssues.length = 0;
+        }
+      }
     }
 
-    // Also preserve confirmed teacher revisions from latest version for untouched items
-    const prevVersion = draft.history.at(-1)?.a;
+    // Preserve confirmed teacher revisions from latest version for untouched items;
+    // when reanalyzing with inlineEdits only (no global teacherPrompt), also preserve ALL untouched
+    // clean scored rows from prevVersion so fixing a few items NEVER destabilizes or breaks already-clean rows!
     if (prevVersion) {
-      const touchedIds = new Set(revisions.map((r) => r.id));
+      const touchedIds = new Set(revisions.map((r) => normalizeQuestionId(r.id)));
       for (const oldRow of prevVersion.rows) {
-        if (
-          !touchedIds.has(oldRow.id) &&
-          (oldRow.revised ||
-            oldRow.source.includes('教师修订') ||
-            oldRow.source.includes('教师就地修订') ||
-            oldRow.source.includes('教师补充说明'))
-        ) {
+        const oid = normalizeQuestionId(oldRow.id);
+        if (touchedIds.has(oid)) continue;
+        const wasTeacherRevised = oldRow.revised || isTeacherSource(oldRow.source);
+        const wasCleanUnchangedRow =
+          isReanalyzeOnly &&
+          !teacherPrompt &&
+          oldRow.score !== null &&
+          oldRow.max !== null &&
+          oldRow.max > 0 &&
+          !oldRow.issue?.trim();
+        if (wasTeacherRevised || wasCleanUnchangedRow) {
           revisions.push({
-            id: oldRow.id,
+            id: oid,
             answer: oldRow.answer,
             score: oldRow.score,
             max: oldRow.max,
@@ -645,7 +816,7 @@ export class DiagnosisTaskManager {
             markMeaning: oldRow.mark,
             confirmOk: !oldRow.issue,
             note: oldRow.why,
-            source: '教师就地修订',
+            source: wasTeacherRevised ? '教师就地修订' : oldRow.source || '教师原判',
           });
         }
       }
@@ -683,6 +854,7 @@ export class DiagnosisTaskManager {
           pageCount: pages.length,
           reportedTotal: localReconciled.reportedTotal,
           confirmedTotal,
+          ...(teacherPrompt ? { teacherPrompt } : {}),
           alignments,
           zoneSummaries: localReconciled.zoneSummaries,
           localMarks: [...localReconciled.resolutions.values()],
@@ -717,11 +889,43 @@ export class DiagnosisTaskManager {
     };
 
     const rawAnalysis = (gradeResp.analysis ?? {}) as Record<string, unknown>;
+    // Build deterministic per-question page index from orderedFacts so rows never lose `pages` on Stage-4 omission
+    const factPagesById = new Map<string, { all: number[]; exam: number[]; card: number[] }>();
+    for (const pf of orderedFacts) {
+      const isCard = /答题卡|作答/.test(pf.roleDetected || '') && !/(?:学科)?(?:问卷|试卷)/.test((pf.notes || '').replace(/问卷答题卡/g, '答题卡'));
+      for (const it of pf.items ?? []) {
+        const nid = normalizeQuestionId(it.id);
+        if (!nid) continue;
+        const bucket = factPagesById.get(nid) ?? { all: [], exam: [], card: [] };
+        if (!bucket.all.includes(pf.page)) bucket.all.push(pf.page);
+        if (isCard) {
+          if (!bucket.card.includes(pf.page)) bucket.card.push(pf.page);
+        } else if (!bucket.exam.includes(pf.page)) {
+          bucket.exam.push(pf.page);
+        }
+        factPagesById.set(nid, bucket);
+      }
+    }
     // Inject locked local original marks & teacher revisions BEFORE validate() so validate() never clobbers locked rows
     if (Array.isArray(rawAnalysis.rows)) {
       for (const rawRow of rawAnalysis.rows as Array<Record<string, unknown>>) {
         const rid = normalizeQuestionId(rawRow.id);
         if (rid) rawRow.id = rid;
+        const factPages = factPagesById.get(rid);
+        const existingPages = Array.isArray(rawRow.pages)
+          ? rawRow.pages.filter((n) => Number.isInteger(n) && Number(n) > 0 && Number(n) <= pages.length)
+          : [];
+        if (factPages) {
+          if (!existingPages.length) {
+            rawRow.pages = [...factPages.all];
+          }
+          if ((!Array.isArray(rawRow.examPages) || !rawRow.examPages.length) && factPages.exam.length) {
+            rawRow.examPages = [...factPages.exam];
+          }
+          if ((!Array.isArray(rawRow.cardPages) || !rawRow.cardPages.length) && factPages.card.length) {
+            rawRow.cardPages = [...factPages.card];
+          }
+        }
         const lock = localReconciled.resolutions.get(rid);
         if (lock && lock.locked) {
           if (lock.score !== null) rawRow.score = lock.score;
@@ -732,7 +936,7 @@ export class DiagnosisTaskManager {
           if (lock.mark) rawRow.mark = lock.mark;
           if (lock.why) rawRow.why = lock.why;
           rawRow.issue = lock.issue;
-          rawRow.aiGraded = false;
+          rawRow.aiGraded = lock.source.includes('AI');
           if (lock.source.includes('教师就地修订') || lock.source.includes('教师补充说明')) {
             rawRow.revised = true;
           }
@@ -752,7 +956,7 @@ export class DiagnosisTaskManager {
         if (lock.mark) r.mark = lock.mark;
         if (lock.why) r.why = lock.why;
         r.issue = lock.issue;
-        r.aiGraded = false;
+        r.aiGraded = lock.source.includes('AI');
         if (lock.source.includes('教师就地修订') || lock.source.includes('教师补充说明')) {
           r.revised = true;
         }
@@ -780,6 +984,22 @@ export class DiagnosisTaskManager {
     }
     if (confirmedTotal !== null) {
       validated.confirmed = confirmedTotal;
+    }
+    // Guard against LLM defaulting `full` to 100 on non-100 exams (e.g. 70-point Physics/History papers)
+    const allRowsHaveMax = validated.rows.length > 0 && validated.rows.every((r) => typeof r.max === 'number' && r.max > 0);
+    const rowsMaxSum = allRowsHaveMax ? round(validated.rows.reduce((s, r) => s + (r.max ?? 0), 0)) : 0;
+    if (allRowsHaveMax && rowsMaxSum > 0) {
+      if (validated.full === null) {
+        validated.full = rowsMaxSum;
+      } else if (
+        validated.full === 100 &&
+        rowsMaxSum !== 100 &&
+        (prevVersion?.full === rowsMaxSum ||
+          (rowsMaxSum >= 50 &&
+            (validated.reported === null || validated.reported <= rowsMaxSum)))
+      ) {
+        validated.full = rowsMaxSum;
+      }
     }
     validated.zoneSummaries = [...new Set([...(validated.zoneSummaries ?? []), ...localReconciled.zoneSummaries])];
     validated.issues = [...new Set([...mixedWarnings, ...localReconciled.warnings, ...parseIssues, ...validated.issues])];
@@ -820,7 +1040,7 @@ export class DiagnosisTaskManager {
     latestDraft.html = draft.html;
     latestDraft.title = draft.title;
     latestDraft.history = [...(latestDraft.history ?? []), nextVersion];
-    latestDraft.status = totals(validated).warnings.length > 0 ? '待核对' : '已完成';
+    latestDraft.status = needsTeacherReview(validated) ? '待核对' : '已完成';
     latestDraft.activeJob = undefined;
 
     const nextRevision = latestRow.revision + 1;

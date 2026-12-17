@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -836,5 +836,63 @@ describe('ResourceAppWorkspace', () => {
     expect(onTitleChange).toHaveBeenCalledWith('作文批改');
     expect(screen.queryByText('作文批改')).not.toBeInTheDocument();
     expect(document.querySelector('.wb-resource-workspace-create-btn')).toHaveAttribute('aria-label', '新建作文批改');
+  });
+
+  it('merges exam filter categories into the unified sidebar navigation with item counts', async () => {
+    const now = Date.now();
+    const older = now - 45 * 24 * 60 * 60 * 1000;
+    const exam1 = { ...essay, id: 'exam_1', sourceId: 'exam_1', path: '/exam_1', name: '测试OCR', type: 'exam' as const, updatedAt: now };
+    const exam2 = { ...essay, id: 'exam_2', sourceId: 'exam_2', path: '/exam_2', name: '旧试卷', type: 'exam' as const, updatedAt: older };
+    mocks.list.mockResolvedValue({ ok: true, value: [exam1, exam2] });
+
+    render(
+      <ResourceAppWorkspace
+        type="exam"
+        isActive
+        onTitleChange={vi.fn()}
+      />,
+    );
+
+    await screen.findByText('测试OCR');
+
+    const nav = document.querySelector<HTMLElement>('.wb-resource-workspace-nav')!;
+    expect(nav).not.toBeNull();
+    expect(nav).toHaveTextContent('全部');
+    expect(nav).toHaveTextContent('最近使用');
+    expect(nav).toHaveTextContent('我的');
+    expect(nav).toHaveTextContent('班级共享');
+    expect(nav).toHaveTextContent('学校共享');
+
+    const navScope = within(nav);
+    const allRow = navScope.getByRole('button', { name: /全部/ });
+    const recentRow = navScope.getByRole('button', { name: /最近使用/ });
+    const mineRow = navScope.getByRole('button', { name: /我的/ });
+    const classRow = navScope.getByRole('button', { name: /班级共享/ });
+    const schoolRow = navScope.getByRole('button', { name: /学校共享/ });
+
+    expect(allRow).toHaveTextContent('2');
+    expect(recentRow).toHaveTextContent('1');
+    expect(mineRow).toHaveTextContent('2');
+    expect(classRow).toHaveTextContent('0');
+    expect(schoolRow).toHaveTextContent('0');
+
+    // Switching to 最近使用 filters out the 45-day-old exam in the right-side big list
+    fireEvent.click(recentRow);
+    expect(screen.getByText('测试OCR')).toBeInTheDocument();
+    expect(screen.queryByText('旧试卷')).not.toBeInTheDocument();
+    // Big right-side list displays creator & updatedAt column headers
+    expect(screen.getByText('创建人')).toBeInTheDocument();
+    expect(screen.getByText('修改时间')).toBeInTheDocument();
+
+    // Switching to 我的 shows both personal exams again
+    fireEvent.click(mineRow);
+    expect(screen.getByText('测试OCR')).toBeInTheDocument();
+    expect(screen.getByText('旧试卷')).toBeInTheDocument();
+
+    // Clicking an exam opens detail view with a back button returning to the right-side list
+    fireEvent.click(screen.getByText('测试OCR'));
+    expect(await screen.findByTestId('resource-content')).toHaveTextContent('exam:exam_1');
+    fireEvent.click(screen.getByRole('button', { name: '返回题目集列表' }));
+    expect(await screen.findByText('旧试卷')).toBeInTheDocument();
   });
 });

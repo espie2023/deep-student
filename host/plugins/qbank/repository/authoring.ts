@@ -11,6 +11,7 @@ import { questionDocument } from './authoring-decode.ts';
 import { questionImage, sourceRef } from './practice-decode.ts';
 import { fromStr, fromValueStr, json, vec } from './serde-decode.ts';
 import { toDifficulty, toQuestionType } from '../src/question-enums.ts';
+import { appendImportDateTag } from '../src/classification-tags.ts';
 
 export class AuthoringConflict extends Error {}
 export class AuthoringNotFound extends Error {}
@@ -403,7 +404,7 @@ export function commitDraftRows(db: SqlExecutor, draft: AuthoringDraft, selected
       structured_data: question.structured_data as JsonValue,
       question_type: toQuestionType(question.question_type),
       difficulty: question.difficulty === null ? null : toDifficulty(question.difficulty),
-      tags: question.tags,
+      tags: appendImportDateTag(question.tags),
       source_type: draft.document.mode === 'generate' ? 'ai_generated' : 'imported',
       source_ref: sourceRef,
       images: vfsImages(question.images),

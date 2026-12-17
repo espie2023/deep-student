@@ -13,6 +13,7 @@ import { toStatus } from './question-enums.ts';
 import { localDate, utcNow, type MistakeListFilters, type MistakeListResult } from '../repository/questions.ts';
 import { advanceDueReviewPlan, ensureReviewPlan, type ReviewPlanHost } from './review-plan-effects.ts';
 import { vfsCreateParams, vfsFilters, vfsSearchFilters, vfsUpdateParams } from './question-repository-adapter.ts';
+import { appendImportDateTag } from './classification-tags.ts';
 
 /** `.message` 为 AppError 的 Display（models.rs:1038-1042 只写 message），结构化错误在 `appError`。 */
 export class QbankServiceError extends Error {
@@ -114,7 +115,11 @@ export function removeQuestionImage(host: QuestionServiceHost, questionId: strin
 
 export function createQuestion(host: QuestionServiceHost, params: CreateQuestionParams): Question {
   return withDatabase(() => {
-    const question = host.questions.createQuestion(host.db, vfsCreateParams(params));
+    const taggedParams: CreateQuestionParams = {
+      ...params,
+      tags: appendImportDateTag(params.tags),
+    };
+    const question = host.questions.createQuestion(host.db, vfsCreateParams(taggedParams));
     try {
       host.questions.refreshStats(host.db, params.exam_id);
     } catch (error) {
@@ -127,7 +132,11 @@ export function createQuestion(host: QuestionServiceHost, params: CreateQuestion
 export function batchCreateQuestions(host: QuestionServiceHost, paramsList: CreateQuestionParams[]): Question[] {
   return withDatabase(() => {
     if (paramsList.length === 0) return [];
-    const questions = host.questions.batchCreateQuestions(host.db, paramsList.map(vfsCreateParams));
+    const taggedList = paramsList.map((params) => ({
+      ...params,
+      tags: appendImportDateTag(params.tags),
+    }));
+    const questions = host.questions.batchCreateQuestions(host.db, taggedList.map(vfsCreateParams));
     for (const examId of new Set(paramsList.map(params => params.exam_id))) {
       try {
         host.questions.refreshStats(host.db, examId);

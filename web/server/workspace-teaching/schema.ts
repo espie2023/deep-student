@@ -71,7 +71,7 @@ CREATE TABLE IF NOT EXISTS question_personal_tags (
 CREATE TABLE IF NOT EXISTS resource_shares (
   id TEXT PRIMARY KEY,
   school_id TEXT NOT NULL,
-  resource_type TEXT NOT NULL CHECK (resource_type IN ('question', 'exam', 'exam_sheet', 'note', 'mindmap', 'translation', 'file', 'folder', 'media', 'deck', 'rubric', 'diagnosis')),
+  resource_type TEXT NOT NULL CHECK (resource_type IN ('question', 'exam', 'exam_sheet', 'note', 'mindmap', 'translation', 'file', 'folder', 'media', 'deck', 'rubric', 'diagnosis', 'diagnosis_folder')),
   resource_id TEXT NOT NULL,
   resource_title TEXT NOT NULL DEFAULT '',
   resource_meta_json TEXT NOT NULL DEFAULT '{}',
@@ -280,6 +280,61 @@ CREATE TABLE IF NOT EXISTS handout_presets (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_hp_owner ON handout_presets(school_id, owner_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS qbank_folders (
+  id TEXT PRIMARY KEY,
+  school_id TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'personal' CHECK (scope IN ('personal', 'school', 'subject')),
+  owner_id TEXT NOT NULL,
+  parent_id TEXT,
+  subject_id TEXT,
+  name TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_qf_school_scope ON qbank_folders(school_id, scope, owner_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_qf_parent ON qbank_folders(school_id, parent_id, deleted_at);
+
+CREATE TABLE IF NOT EXISTS qbank_folder_items (
+  school_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  exam_id TEXT NOT NULL,
+  folder_id TEXT,
+  exam_title TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (school_id, owner_id, exam_id)
+);
+CREATE INDEX IF NOT EXISTS idx_qfi_folder ON qbank_folder_items(school_id, folder_id);
+CREATE INDEX IF NOT EXISTS idx_qfi_exam ON qbank_folder_items(school_id, exam_id);
+
+CREATE TABLE IF NOT EXISTS diagnosis_folders (
+  id TEXT PRIMARY KEY,
+  school_id TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'personal' CHECK (scope IN ('personal', 'school', 'subject')),
+  owner_id TEXT NOT NULL,
+  parent_id TEXT,
+  subject_id TEXT,
+  name TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_df_school_scope ON diagnosis_folders(school_id, scope, owner_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_df_parent ON diagnosis_folders(school_id, parent_id, deleted_at);
+
+CREATE TABLE IF NOT EXISTS diagnosis_folder_items (
+  school_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  diagnosis_id TEXT NOT NULL,
+  folder_id TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (school_id, owner_id, diagnosis_id)
+);
+CREATE INDEX IF NOT EXISTS idx_dfi_folder ON diagnosis_folder_items(school_id, folder_id);
+CREATE INDEX IF NOT EXISTS idx_dfi_diag ON diagnosis_folder_items(school_id, diagnosis_id);
 `;
 
 export function initializeWorkspaceTeachingSchema(db: Database.Database): void {
@@ -292,7 +347,7 @@ export function initializeWorkspaceTeachingSchema(db: Database.Database): void {
   const tbl = db
     .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'resource_shares'`)
     .get() as { sql?: string } | undefined;
-  if (tbl?.sql && (!tbl.sql.includes("'diagnosis'") || !tbl.sql.includes('resource_title'))) {
+  if (tbl?.sql && (!tbl.sql.includes("'diagnosis_folder'") || !tbl.sql.includes("'diagnosis'") || !tbl.sql.includes('resource_title'))) {
     const cols = (db.prepare(`PRAGMA table_info(resource_shares)`).all() as Array<{ name: string }>).map((c) => c.name);
     const hasTitle = cols.includes('resource_title');
     const hasMeta = cols.includes('resource_meta_json');
@@ -302,7 +357,7 @@ export function initializeWorkspaceTeachingSchema(db: Database.Database): void {
         CREATE TABLE resource_shares (
           id TEXT PRIMARY KEY,
           school_id TEXT NOT NULL,
-          resource_type TEXT NOT NULL CHECK (resource_type IN ('question', 'exam', 'exam_sheet', 'note', 'mindmap', 'translation', 'file', 'folder', 'media', 'deck', 'rubric', 'diagnosis')),
+          resource_type TEXT NOT NULL CHECK (resource_type IN ('question', 'exam', 'exam_sheet', 'note', 'mindmap', 'translation', 'file', 'folder', 'media', 'deck', 'rubric', 'diagnosis', 'diagnosis_folder')),
           resource_id TEXT NOT NULL,
           resource_title TEXT NOT NULL DEFAULT '',
           resource_meta_json TEXT NOT NULL DEFAULT '{}',

@@ -121,13 +121,22 @@ export function useWorkbenchWindowPointer(
   return useMemo<WindowShellPointerResult>(
     () => ({
       onMovePointerDown: (e) => {
-        if (pointer.isDragging() || (e.button != null && e.button > 0)) return;
+        if (e.button != null && e.button > 0) return;
+        if (pointer.isDragging()) {
+          // 鼠标只有一个主指针：若上一次手势残留未释放，先安全收尾再起新拖，防止窗口卡死拖不动
+          if (e.pointerType === 'mouse') pointer.cancel();
+          else return;
+        }
         // 按下即进入拖拽壳层（光标 / 内容 pointer-events），与现代 OS 一致
         argsRef.current.onDragStateChange?.(true);
         pointer.startMove(e);
       },
       onResizePointerDown: (dir, e) => {
-        if (pointer.isDragging() || (e.button != null && e.button > 0)) return;
+        if (e.button != null && e.button > 0) return;
+        if (pointer.isDragging()) {
+          if (e.pointerType === 'mouse') pointer.cancel();
+          else return;
+        }
         argsRef.current.onDragStateChange?.(true);
         pointer.startResize(e, dir);
       },

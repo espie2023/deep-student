@@ -21,6 +21,7 @@ import type {
   QuestionRepository, QuestionType, UpdateQuestionParams,
 } from '../../vfs-repos/api.ts';
 import { QbankServiceError } from './question-service.ts';
+import { appendImportDateTag } from './classification-tags.ts';
 import { decodeCsvBytes, readCsvRecords, rustTrim } from './csv-codec.ts';
 import * as serde from '../repository/serde-decode.ts';
 import { countLiveQuestions, liveQuestionContents } from '../repository/csv-import.ts';
@@ -364,7 +365,7 @@ function buildCreateParams(examId: string, fv: FieldValues, images: QuestionImag
   const options = fv.has('options') ? parseOptionsString(fv.get('options')!) : null;
   const questionType = fv.has('question_type') ? parseQuestionType(fv.get('question_type')!) : null;
   const difficulty = fv.has('difficulty') ? parseDifficulty(fv.get('difficulty')!) : null;
-  const tags = fv.has('tags') ? parseTags(fv.get('tags')!) : null;
+  const tags = appendImportDateTag(fv.has('tags') ? parseTags(fv.get('tags')!) : null);
   return {
     exam_id: examId,
     card_id: `csv_${nanoid(10)}`,

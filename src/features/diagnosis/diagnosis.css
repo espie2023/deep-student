@@ -1,4 +1,5 @@
 .dx {
+  position: relative;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -694,24 +695,38 @@
   font-size: 13px;
 }
 
-/* Settings Drawer */
+/* Settings Drawer (scoped strictly inside .dx window container so OS bar & dock never overlap) */
 .dx-drawer-mask {
-  position: fixed;
+  position: absolute;
   inset: 0;
-  z-index: 60;
-  background: rgb(15 23 42 / 45%);
+  z-index: 40;
+  background: rgb(15 23 42 / 42%);
   display: flex;
   justify-content: flex-end;
+  overflow: hidden;
 }
 
 .dx-drawer {
-  width: min(640px, 92vw);
+  width: min(620px, 92%);
   height: 100%;
+  min-height: 0;
   background: hsl(var(--background));
   border-left: 1px solid hsl(var(--border));
   display: flex;
   flex-direction: column;
   box-shadow: -8px 0 30px rgb(0 0 0 / 20%);
+  overflow: hidden;
+}
+
+.dx-drawer > .dx-topbar {
+  flex: 0 0 auto;
+}
+
+.dx-drawer > .dx-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 18px 28px;
 }
 
 /* Report / MD / PNG Views */

@@ -3,10 +3,14 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import {
   ArrowClockwise,
+  ArrowLeft,
   BookOpenText,
+  Buildings,
+  ChalkboardTeacher,
   ClockCounterClockwise,
   ClipboardText,
   DotsThree,
+  Folder,
   GearSix,
   MagnifyingGlass,
   PenNib,
@@ -16,6 +20,8 @@ import {
   ShareNetwork,
   Translate,
   Trash,
+  User,
+  UsersThree,
   WarningCircle,
   X,
 } from '@phosphor-icons/react';
@@ -64,11 +70,17 @@ import {
   SharedResourceListPanel,
   type ResourceCategoryKey,
 } from '@/features/workspace-teaching/SharedCategoryTabs';
-import type { ShareableResourceType } from '@/features/workspace-teaching/api';
+import {
+  teachingApi,
+  type EnrichedResourceShareItem,
+  type QbankFolderItem,
+  type ShareableResourceType,
+} from '@/features/workspace-teaching/api';
+import { ExamLibraryMainView } from './ExamLibraryMainView';
 
 export { WORKBENCH_HYDRATE_RECENT_RESOURCE_EVENT, type WorkbenchHydrateRecentResourceDetail };
 
-type LibraryView = 'all' | 'recent';
+type LibraryView = 'all' | 'recent' | 'mine' | 'class' | 'school' | 'teacher';
 
 type SidebarPreference = 'open' | 'collapsed';
 
@@ -348,6 +360,28 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
   const pendingConfirmedDeletionIdsRef = useRef<Set<string>>(new Set());
   const visibleItemsRef = useRef<DstuNode[]>([]);
   const prevEditingIdRef = useRef<string | null>(null);
+  const [receivedShares, setReceivedShares] = useState<EnrichedResourceShareItem[]>([]);
+  const receivedSharesRef = useRef<EnrichedResourceShareItem[]>([]);
+  receivedSharesRef.current = receivedShares;
+  const [receivedFolderShares, setReceivedFolderShares] = useState<EnrichedResourceShareItem[]>([]);
+  const [myShares, setMyShares] = useState<EnrichedResourceShareItem[]>([]);
+  const [personalFolders, setPersonalFolders] = useState<QbankFolderItem[]>([]);
+  const [publicSchoolFolders, setPublicSchoolFolders] = useState<QbankFolderItem[]>([]);
+  const [publicSubjectFolders, setPublicSubjectFolders] = useState<QbankFolderItem[]>([]);
+  const [itemFolderMap, setItemFolderMap] = useState<Record<string, string | null>>({});
+  const [ownerNamesByExamId, setOwnerNamesByExamId] = useState<Record<string, string>>({});
+  const [canManagePublicFolders, setCanManagePublicFolders] = useState(false);
+  const [activePersonalFolderId, setActivePersonalFolderId] = useState<string | null>(null);
+  const [activePublicFolderId, setActivePublicFolderId] = useState<string | null>(null);
+  const [activeSharedFolderId, setActiveSharedFolderId] = useState<string | null>(null);
+  const [openedSharedExamMeta, setOpenedSharedExamMeta] = useState<{
+    id: string;
+    title: string;
+    dstuPath: string;
+  } | null>(null);
+  const openedSharedExamMetaRef = useRef(openedSharedExamMeta);
+  openedSharedExamMetaRef.current = openedSharedExamMeta;
+  const [sharingFolder, setSharingFolder] = useState<QbankFolderItem | null>(null);
 
   const isExam = type === 'exam';
   // 作文/翻译：设置由 OS 应用侧边栏进入，并替换主区成为完整内容页
@@ -377,7 +411,14 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
         current && !result.value.some((item) => item.id === current) ? null : current
       ));
       const activeId = selectedIdRef.current;
-      if (activeId && !result.value.some((item) => item.id === activeId)) {
+      const isActiveSharedExam =
+        type === 'exam' &&
+        Boolean(
+          activeId &&
+            (receivedSharesRef.current.some((s) => s.resourceId === activeId) ||
+              openedSharedExamMetaRef.current?.id === activeId),
+        );
+      if (activeId && !result.value.some((item) => item.id === activeId) && !isActiveSharedExam) {
         if (pendingConfirmedDeletionIdsRef.current.has(activeId)) {
           // User already confirmed deleting this active resource; keep the
           // delete flow in charge of fallback selection without re-prompting.
@@ -544,8 +585,17 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
 
   const selectLibraryView = useCallback((view: LibraryView) => {
     setLibraryView(view);
+    if (isExam) {
+      setActiveSharedFolderId(null);
+      if (view !== 'mine') setActivePersonalFolderId(null);
+      if (view !== 'school' && view !== 'teacher') setActivePublicFolderId(null);
+      if (selectedIdRef.current) {
+        selectResource(null);
+      }
+      setOpenedSharedExamMeta(null);
+    }
     if (settingsOpen) setSettingsView(false);
-  }, [settingsOpen, setSettingsView]);
+  }, [isExam, selectResource, settingsOpen, setSettingsView]);
 
   const getDisplayName = useCallback((item: DstuNode): string => (
     (type === 'essay' && item.name ? localizeEssayTitle(item.name, t) : item.name)
@@ -618,6 +668,11 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
     void createResourceNow();
   }, [commitResourceSelection, createResource, createResourceNow, pendingNavigation, selectResource]);
 
+  const recentItemsCount = useMemo(() => {
+    const recentThreshold = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    return items.filter((item) => item.updatedAt >= recentThreshold).length;
+  }, [items]);
+
   const visibleItems = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase();
     const recentThreshold = Date.now() - 30 * 24 * 60 * 60 * 1000;
@@ -629,10 +684,20 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
   visibleItemsRef.current = visibleItems;
 
   const selectedItem = items.find((item) => item.id === selectedId) ?? null;
+  const selectedSharedItem = useMemo(
+    () => (isExam && selectedId ? receivedShares.find((s) => s.resourceId === selectedId) ?? null : null),
+    [isExam, receivedShares, selectedId],
+  );
+  const selectedInheritedSharedExam = useMemo(
+    () => (isExam && selectedId && openedSharedExamMeta?.id === selectedId ? openedSharedExamMeta : null),
+    [isExam, openedSharedExamMeta, selectedId],
+  );
+  const hasSelectedResource =
+    selectedItem !== null || selectedSharedItem !== null || selectedInheritedSharedExam !== null;
   const compact = sizeClass === 'compact';
   // 未打开资源时主区空态提示「从左侧选择」，列表必须可见
   const sidebarCollapsed = !compact
-    && selectedItem !== null
+    && hasSelectedResource
     && !sidebarPeek
     && (sidebarPreference ? sidebarPreference === 'collapsed' : !roomy);
   const navigationVisible = compact ? sidebarOpen : !sidebarCollapsed;
@@ -867,6 +932,221 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
   const [sharingItem, setSharingItem] = useState<DstuNode | null>(null);
   const shareableResourceType: ShareableResourceType | null =
     type === 'exam' ? 'exam' : type === 'translation' ? 'translation' : null;
+  const canSeeTeacherShares = useMemo(() => {
+    const scopes = new Set(principal?.scopes ?? []);
+    return (
+      scopes.has('qbank:item:read:shared') ||
+      scopes.has('resource:share:teacher') ||
+      scopes.has('resource:share:manage:all')
+    );
+  }, [principal?.scopes]);
+
+  const itemsIdsKey = useMemo(() => (isExam ? items.map((i) => i.id).join(',') : ''), [isExam, items]);
+
+  const loadReceivedShares = useCallback(async () => {
+    if (!isExam || !principal) {
+      setReceivedShares([]);
+      setReceivedFolderShares([]);
+      setMyShares([]);
+      setPersonalFolders([]);
+      setPublicSchoolFolders([]);
+      setPublicSubjectFolders([]);
+      setItemFolderMap({});
+      setOwnerNamesByExamId({});
+      setCanManagePublicFolders(false);
+      return;
+    }
+    try {
+      const ids = itemsIdsKey ? itemsIdsKey.split(',').filter(Boolean) : [];
+      const dir = await teachingApi.getQbankWorkspaceDirectory(ids);
+      setPersonalFolders(Array.isArray(dir?.personalFolders) ? dir.personalFolders : []);
+      setPublicSchoolFolders(Array.isArray(dir?.publicSchoolFolders) ? dir.publicSchoolFolders : []);
+      setPublicSubjectFolders(Array.isArray(dir?.publicSubjectFolders) ? dir.publicSubjectFolders : []);
+      setItemFolderMap(dir?.itemFolderMap ?? {});
+      setOwnerNamesByExamId(dir?.ownerNamesByExamId ?? {});
+      setMyShares(Array.isArray(dir?.myShares) ? dir.myShares : []);
+      setReceivedShares(Array.isArray(dir?.receivedExamShares) ? dir.receivedExamShares : []);
+      setReceivedFolderShares(Array.isArray(dir?.receivedFolderShares) ? dir.receivedFolderShares : []);
+      setCanManagePublicFolders(Boolean(dir?.canManagePublicFolders));
+    } catch {
+      try {
+        const res = await teachingApi.listReceivedResourceShares({ resourceType: 'exam' });
+        setReceivedShares(Array.isArray(res?.shares) ? res.shares : []);
+      } catch {
+        setReceivedShares([]);
+      }
+    }
+  }, [isExam, itemsIdsKey, principal]);
+
+  useEffect(() => {
+    void loadReceivedShares();
+  }, [loadReceivedShares]);
+
+  useRefreshOnReturn(loadReceivedShares, isActive && isExam);
+
+  // Background-sync personal exam titles & updatedAt into folder directory entries for shared folder display
+  useEffect(() => {
+    if (!isExam || !principal || items.length === 0) return;
+    const assigned = items.filter((item) => Boolean(itemFolderMap[item.id]));
+    if (assigned.length === 0) return;
+    void teachingApi
+      .syncQbankExamDirectoryEntries(
+        assigned.map((item) => ({
+          examId: item.id,
+          examTitle: item.name,
+          updatedAt: new Date(item.updatedAt || Date.now()).toISOString(),
+        })),
+      )
+      .catch(() => {});
+  }, [isExam, itemFolderMap, items, principal]);
+
+  const dedupeSharesByResource = useCallback((list: readonly EnrichedResourceShareItem[]) => {
+    const seen = new Set<string>();
+    const out: EnrichedResourceShareItem[] = [];
+    for (const share of list) {
+      const key = `${share.resourceType}:${share.resourceId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(share);
+    }
+    return out;
+  }, []);
+
+  const classShares = useMemo(
+    () =>
+      dedupeSharesByResource([
+        ...receivedShares.filter((s) => s.category === 'class'),
+        ...receivedFolderShares.filter((s) => s.category === 'class'),
+        ...myShares.filter((s) => s.category === 'class'),
+      ]),
+    [dedupeSharesByResource, myShares, receivedFolderShares, receivedShares],
+  );
+  const schoolShares = useMemo(
+    () =>
+      dedupeSharesByResource([
+        ...receivedShares.filter((s) => s.category === 'school'),
+        ...receivedFolderShares.filter((s) => s.category === 'school'),
+        ...myShares.filter((s) => s.category === 'school'),
+      ]),
+    [dedupeSharesByResource, myShares, receivedFolderShares, receivedShares],
+  );
+  const teacherShares = useMemo(
+    () =>
+      canSeeTeacherShares
+        ? dedupeSharesByResource([
+            ...receivedShares.filter((s) => s.category === 'teacher'),
+            ...receivedFolderShares.filter((s) => s.category === 'teacher'),
+            ...myShares.filter((s) => s.category === 'teacher'),
+          ])
+        : [],
+    [canSeeTeacherShares, dedupeSharesByResource, myShares, receivedFolderShares, receivedShares],
+  );
+  const uniqueExtraSharedItems = useMemo(() => {
+    if (!isExam) return [] as EnrichedResourceShareItem[];
+    const ownExamIds = new Set(items.map((item) => item.id));
+    const ownFolderIds = new Set(personalFolders.map((f) => f.id));
+    const seen = new Set<string>();
+    const list: EnrichedResourceShareItem[] = [];
+    for (const share of [...classShares, ...schoolShares, ...teacherShares]) {
+      const key = `${share.resourceType}:${share.resourceId}`;
+      if (share.resourceType === 'exam' && ownExamIds.has(share.resourceId)) continue;
+      if (share.resourceType === 'folder' && ownFolderIds.has(share.resourceId)) continue;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push(share);
+    }
+    return list;
+  }, [classShares, isExam, items, personalFolders, schoolShares, teacherShares]);
+
+  const personalFolderExamCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (!isExam) return counts;
+    const folderById = new Map(personalFolders.map((f) => [f.id, f]));
+    for (const item of items) {
+      let cur = itemFolderMap[item.id] ?? null;
+      const visited = new Set<string>();
+      while (cur && !visited.has(cur)) {
+        visited.add(cur);
+        counts.set(cur, (counts.get(cur) ?? 0) + 1);
+        cur = folderById.get(cur)?.parentId ?? null;
+      }
+    }
+    return counts;
+  }, [isExam, itemFolderMap, items, personalFolders]);
+
+  const renderSidebarFolderTree = useCallback(
+    (
+      folders: QbankFolderItem[],
+      activeId: string | null,
+      onPick: (folderId: string) => void,
+      countsMap?: Map<string, number>,
+    ) => {
+      if (folders.length === 0) return null;
+      const byParent = new Map<string | null, QbankFolderItem[]>();
+      for (const f of folders) {
+        const key = f.parentId ?? null;
+        const arr = byParent.get(key) ?? [];
+        arr.push(f);
+        byParent.set(key, arr);
+      }
+      const rows: React.ReactNode[] = [];
+      const walk = (parentId: string | null, depth: number) => {
+        for (const f of byParent.get(parentId) ?? []) {
+          const cnt = countsMap ? (countsMap.get(f.id) ?? 0) : undefined;
+          rows.push(
+            <div key={f.id} style={{ paddingLeft: `${14 + depth * 12}px` }}>
+              <WorkbenchSidebarRow
+                isActive={!settingsOpen && activeId === f.id}
+                onClick={() => onPick(f.id)}
+                leftSlot={<Folder size={13} weight="duotone" />}
+                rightSlot={
+                  cnt !== undefined ? (
+                    <small className="font-mono tabular-nums">{cnt}</small>
+                  ) : undefined
+                }
+              >
+                <WorkbenchSidebarRowLabel>{f.name}</WorkbenchSidebarRowLabel>
+              </WorkbenchSidebarRow>
+            </div>,
+          );
+          if (depth < 4) walk(f.id, depth + 1);
+        }
+      };
+      walk(null, 0);
+      return rows;
+    },
+    [settingsOpen],
+  );
+
+  const filteredExtraSharedItems = useMemo(() => {
+    const normalized = query.trim().toLocaleLowerCase();
+    if (!normalized) return uniqueExtraSharedItems;
+    return uniqueExtraSharedItems.filter(
+      (s) =>
+        (s.resourceTitle || s.resourceId).toLocaleLowerCase().includes(normalized) ||
+        (s.granterName || '').toLocaleLowerCase().includes(normalized),
+    );
+  }, [query, uniqueExtraSharedItems]);
+
+  const allNavCount = isExam ? items.length + uniqueExtraSharedItems.length : items.length;
+  const activeSharedCategory: Exclude<ResourceCategoryKey, 'mine'> | null = isExam
+    ? (libraryView === 'class' || libraryView === 'school' || libraryView === 'teacher' ? libraryView : null)
+    : (shareableResourceType && resourceCategory !== 'mine' ? resourceCategory : null);
+
+  const footerItemCount = useMemo(() => {
+    if (isExam) {
+      const normalized = query.trim().toLocaleLowerCase();
+      const matchShare = (s: EnrichedResourceShareItem) =>
+        !normalized ||
+        (s.resourceTitle || s.resourceId).toLocaleLowerCase().includes(normalized) ||
+        (s.granterName || '').toLocaleLowerCase().includes(normalized);
+      if (libraryView === 'class') return classShares.filter(matchShare).length;
+      if (libraryView === 'school') return schoolShares.filter(matchShare).length;
+      if (libraryView === 'teacher') return teacherShares.filter(matchShare).length;
+      if (libraryView === 'all') return visibleItems.length + filteredExtraSharedItems.length;
+    }
+    return visibleItems.length;
+  }, [classShares, filteredExtraSharedItems.length, isExam, libraryView, query, schoolShares, teacherShares, visibleItems.length]);
   const canShareItems = useMemo(() => {
     if (!principal || !shareableResourceType) return false;
     return principal.scopes.some(
@@ -929,7 +1209,7 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
             });
           }}
         >
-          生成讲义 / 排版导出
+          组卷及讲义 / 排版导出
         </AppMenuItem>
       )}
       {(canShareItems || canAssignExam) && <AppMenuSeparator />}
@@ -1038,6 +1318,7 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
         {/* data-wb-drawer-stay：搜索/新建/过滤的结果就显示在抽屉列表里，
             紧凑窗抽屉不因这些操作自动收起（见 WorkbenchSidebarLayout）；
             窗口标题栏已承载应用标题，侧栏顶部不再重复渲染应用名。 */}
+        {!isExam && (
         <div className="wb-resource-workspace-sidebar-top" data-wb-drawer-stay>
           <div className="wb-resource-workspace-search">
             <MagnifyingGlass size={14} aria-hidden="true" />
@@ -1084,13 +1365,21 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
             {creating ? <ArrowClockwise size={14} className="animate-spin" /> : <Plus size={14} />}
           </DsButton>
         </div>
+        )}
 
-        <nav className="wb-resource-workspace-nav" aria-label={title} data-wb-drawer-stay>
+        <nav
+          className={cn(
+            'wb-resource-workspace-nav',
+            isExam && 'min-h-0 flex-1 overflow-y-auto border-b-0 pt-2 content-start',
+          )}
+          aria-label={title}
+          data-wb-drawer-stay
+        >
           <WorkbenchSidebarRow
-            isActive={!settingsOpen && libraryView === 'all'}
+            isActive={!settingsOpen && libraryView === 'all' && !activePersonalFolderId && !activePublicFolderId}
             onClick={() => selectLibraryView('all')}
             leftSlot={<Rows size={14} />}
-            rightSlot={<small className="font-mono tabular-nums">{items.length}</small>}
+            rightSlot={<small className="font-mono tabular-nums">{allNavCount}</small>}
           >
             <WorkbenchSidebarRowLabel>{t('workbench:resourceHome.all')}</WorkbenchSidebarRowLabel>
           </WorkbenchSidebarRow>
@@ -1098,12 +1387,102 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
             isActive={!settingsOpen && libraryView === 'recent'}
             onClick={() => selectLibraryView('recent')}
             leftSlot={<ClockCounterClockwise size={14} />}
+            rightSlot={isExam ? <small className="font-mono tabular-nums">{recentItemsCount}</small> : undefined}
           >
             <WorkbenchSidebarRowLabel>{t('workbench:resourceHome.recent')}</WorkbenchSidebarRowLabel>
           </WorkbenchSidebarRow>
+          {isExam && (
+            <>
+              <WorkbenchSidebarRow
+                isActive={!settingsOpen && libraryView === 'mine' && !activePersonalFolderId}
+                onClick={() => {
+                  setActivePersonalFolderId(null);
+                  selectLibraryView('mine');
+                }}
+                leftSlot={<User size={14} />}
+                rightSlot={<small className="font-mono tabular-nums">{items.length}</small>}
+              >
+                <WorkbenchSidebarRowLabel>我的</WorkbenchSidebarRowLabel>
+              </WorkbenchSidebarRow>
+              {renderSidebarFolderTree(
+                personalFolders,
+                libraryView === 'mine' ? activePersonalFolderId : null,
+                (folderId) => {
+                  setLibraryView('mine');
+                  setActivePersonalFolderId(folderId);
+                  setActivePublicFolderId(null);
+                  setActiveSharedFolderId(null);
+                  if (selectedIdRef.current) selectResource(null);
+                  setOpenedSharedExamMeta(null);
+                },
+                personalFolderExamCounts,
+              )}
+              <WorkbenchSidebarRow
+                isActive={!settingsOpen && libraryView === 'class'}
+                onClick={() => selectLibraryView('class')}
+                title="含班级与同科按年级"
+                leftSlot={<UsersThree size={14} />}
+                rightSlot={<small className="font-mono tabular-nums">{classShares.length}</small>}
+              >
+                <WorkbenchSidebarRowLabel>班级共享</WorkbenchSidebarRowLabel>
+              </WorkbenchSidebarRow>
+              <WorkbenchSidebarRow
+                isActive={!settingsOpen && libraryView === 'school' && !activePublicFolderId}
+                onClick={() => {
+                  setActivePublicFolderId(null);
+                  selectLibraryView('school');
+                }}
+                leftSlot={<Buildings size={14} />}
+                rightSlot={<small className="font-mono tabular-nums">{schoolShares.length}</small>}
+              >
+                <WorkbenchSidebarRowLabel>学校共享</WorkbenchSidebarRowLabel>
+              </WorkbenchSidebarRow>
+              {renderSidebarFolderTree(
+                publicSchoolFolders,
+                libraryView === 'school' ? activePublicFolderId : null,
+                (folderId) => {
+                  setLibraryView('school');
+                  setActivePublicFolderId(folderId);
+                  setActivePersonalFolderId(null);
+                  setActiveSharedFolderId(null);
+                  if (selectedIdRef.current) selectResource(null);
+                  setOpenedSharedExamMeta(null);
+                },
+              )}
+              {canSeeTeacherShares && (
+                <>
+                  <WorkbenchSidebarRow
+                    isActive={!settingsOpen && libraryView === 'teacher' && !activePublicFolderId}
+                    onClick={() => {
+                      setActivePublicFolderId(null);
+                      selectLibraryView('teacher');
+                    }}
+                    leftSlot={<ChalkboardTeacher size={14} />}
+                    rightSlot={<small className="font-mono tabular-nums">{teacherShares.length}</small>}
+                  >
+                    <WorkbenchSidebarRowLabel>同科教师共享</WorkbenchSidebarRowLabel>
+                  </WorkbenchSidebarRow>
+                  {renderSidebarFolderTree(
+                    publicSubjectFolders,
+                    libraryView === 'teacher' ? activePublicFolderId : null,
+                    (folderId) => {
+                      setLibraryView('teacher');
+                      setActivePublicFolderId(folderId);
+                      setActivePersonalFolderId(null);
+                      setActiveSharedFolderId(null);
+                      if (selectedIdRef.current) selectResource(null);
+                      setOpenedSharedExamMeta(null);
+                    },
+                  )}
+                </>
+              )}
+            </>
+          )}
         </nav>
 
-        {shareableResourceType && (
+        {isExam ? null : (
+        <>
+        {shareableResourceType && !isExam && (
           <div className="px-2 pb-1.5" data-wb-drawer-stay>
             <SharedCategoryTabs
               resourceType={shareableResourceType}
@@ -1114,12 +1493,17 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
           </div>
         )}
 
-        {shareableResourceType && resourceCategory !== 'mine' ? (
+        {shareableResourceType && activeSharedCategory ? (
           <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2" data-wb-drawer-stay>
             <SharedResourceListPanel
               resourceType={shareableResourceType}
-              category={resourceCategory}
+              category={activeSharedCategory}
+              searchQuery={query}
               onOpenResource={(share) => selectResource(share.resourceId)}
+              onCopied={() => {
+                void loadItems();
+                void loadReceivedShares();
+              }}
             />
           </div>
         ) : (
@@ -1154,7 +1538,7 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
                 {t('resourceHome.retry')}
               </DsButton>
             </div>
-          ) : visibleItems.length === 0 ? (
+          ) : visibleItems.length === 0 && !(isExam && libraryView === 'all' && filteredExtraSharedItems.length > 0) ? (
             <div className="wb-resource-workspace-message">
               <span>
                 {query
@@ -1162,7 +1546,9 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
                   : t('workbench:resourceHome.empty')}
               </span>
             </div>
-          ) : visibleItems.map((item) => {
+          ) : (
+            <>
+              {visibleItems.map((item) => {
             const displayName = getDisplayName(item);
             const isSelectedRow = !settingsOpen && selectedId === item.id;
             const isEditing = editingId === item.id;
@@ -1276,7 +1662,46 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
               </AppMenu>
             );
           })}
+              {isExam && libraryView === 'all' && filteredExtraSharedItems.map((share) => {
+                const isSelectedRow = !settingsOpen && selectedId === share.resourceId;
+                const badgeLabel =
+                  share.category === 'class' ? '班级共享' : share.category === 'school' ? '学校共享' : '同科共享';
+                return (
+                  <div
+                    key={`shared:${share.id}`}
+                    role="option"
+                    aria-selected={isSelectedRow}
+                    data-workbench-sidebar-row="thread"
+                    data-resource-id={share.resourceId}
+                    className={cn(
+                      'wb-resource-workspace-row',
+                      'desktop-shell-sidebar-row desktop-shell-thread-row',
+                      isSelectedRow && 'desktop-shell-thread-row--active',
+                    )}
+                  >
+                    <DsButton
+                      variant="nav"
+                      size="md"
+                      className="wb-resource-workspace-row-main"
+                      onClick={() => selectResource(share.resourceId)}
+                      title={`${share.resourceTitle || share.resourceId} · 分享人：${share.granterName}`}
+                    >
+                      <span className="wb-resource-workspace-row-icon" aria-hidden="true">
+                        <ResourceIcon size={15} weight="duotone" />
+                      </span>
+                      <WorkbenchSidebarRowLabel>{share.resourceTitle || share.resourceId}</WorkbenchSidebarRowLabel>
+                      <span className="ml-auto shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        {badgeLabel}
+                      </span>
+                    </DsButton>
+                  </div>
+                );
+              })}
+            </>
+          )}
         </CustomScrollArea>
+        )}
+        </>
         )}
 
         {hasSettingsEntry && (
@@ -1304,24 +1729,154 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
         )}
 
         <footer className="wb-resource-workspace-sidebar-footer" data-wb-drawer-stay>
-          <span className="font-mono tabular-nums">{t('workbench:resourceHome.itemCount', { count: visibleItems.length })}</span>
+          <span className="font-mono tabular-nums">{t('workbench:resourceHome.itemCount', { count: footerItemCount })}</span>
         </footer>
       </WorkbenchSidebarSurface>}
       >
 
       <main className="wb-resource-workspace-main">
         {selectedItem ? (
-          <UnifiedAppPanel
-            type={type}
-            resourceId={selectedItem.id}
-            dstuPath={`/${selectedItem.id}`}
-            strictType
-            isActive={isActive}
-            onTitleChange={handleResourceTitle}
-            onClose={() => selectResource(null)}
-            className="h-full"
-            externalSettingsNavigation={hasSettingsEntry}
-            externalSettingsOpen={settingsOpen}
+          <div className="flex h-full min-h-0 flex-col">
+            {isExam && (
+              <div className="flex shrink-0 items-center gap-2 border-b border-border/40 bg-background px-3 py-1.5 text-xs">
+                <DsButton
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  onClick={() => {
+                    selectResource(null);
+                    setOpenedSharedExamMeta(null);
+                  }}
+                >
+                  <ArrowLeft size={14} />
+                  返回题目集列表
+                </DsButton>
+                <span className="text-border">/</span>
+                <span className="truncate font-medium text-foreground">{getDisplayName(selectedItem)}</span>
+              </div>
+            )}
+            <div className="min-h-0 flex-1">
+              <UnifiedAppPanel
+                type={type}
+                resourceId={selectedItem.id}
+                dstuPath={`/${selectedItem.id}`}
+                strictType
+                isActive={isActive}
+                onTitleChange={handleResourceTitle}
+                onClose={() => selectResource(null)}
+                className="h-full"
+                externalSettingsNavigation={hasSettingsEntry}
+                externalSettingsOpen={settingsOpen}
+              />
+            </div>
+          </div>
+        ) : selectedSharedItem || selectedInheritedSharedExam ? (
+          <div className="flex h-full min-h-0 flex-col">
+            {isExam && (
+              <div className="flex shrink-0 items-center gap-2 border-b border-border/40 bg-background px-3 py-1.5 text-xs">
+                <DsButton
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  onClick={() => {
+                    selectResource(null);
+                    setOpenedSharedExamMeta(null);
+                  }}
+                >
+                  <ArrowLeft size={14} />
+                  返回题目集列表
+                </DsButton>
+                <span className="text-border">/</span>
+                <span className="truncate font-medium text-foreground">
+                  {selectedSharedItem
+                    ? selectedSharedItem.resourceTitle || selectedSharedItem.resourceId
+                    : selectedInheritedSharedExam?.title}
+                </span>
+                <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">共享只读</span>
+              </div>
+            )}
+            <div className="min-h-0 flex-1">
+              <UnifiedAppPanel
+                type={type}
+                resourceId={
+                  selectedSharedItem ? selectedSharedItem.resourceId : selectedInheritedSharedExam!.id
+                }
+                dstuPath={
+                  selectedSharedItem
+                    ? (typeof selectedSharedItem.resourceMeta?.dstuPath === 'string' &&
+                      selectedSharedItem.resourceMeta.dstuPath.trim()
+                        ? selectedSharedItem.resourceMeta.dstuPath.trim()
+                        : `/${selectedSharedItem.resourceId}`)
+                    : selectedInheritedSharedExam!.dstuPath
+                }
+                strictType
+                readOnly
+                isActive={isActive}
+                onClose={() => {
+                  selectResource(null);
+                  setOpenedSharedExamMeta(null);
+                }}
+                className="h-full"
+              />
+            </div>
+          </div>
+        ) : isExam ? (
+          <ExamLibraryMainView
+            navFilter={libraryView}
+            activePersonalFolderId={activePersonalFolderId}
+            activePublicFolderId={activePublicFolderId}
+            activeSharedFolderId={activeSharedFolderId}
+            onSelectPersonalFolder={(folderId) => {
+              setLibraryView('mine');
+              setActivePersonalFolderId(folderId);
+              setActiveSharedFolderId(null);
+            }}
+            onSelectPublicFolder={(folderId) => {
+              setActivePublicFolderId(folderId);
+              setActiveSharedFolderId(null);
+            }}
+            onSelectSharedFolder={(folderId) => setActiveSharedFolderId(folderId)}
+            items={items}
+            loading={loading}
+            error={error}
+            creating={creating}
+            query={query}
+            onQueryChange={setQuery}
+            personalFolders={personalFolders}
+            publicSchoolFolders={publicSchoolFolders}
+            publicSubjectFolders={publicSubjectFolders}
+            itemFolderMap={itemFolderMap}
+            ownerNamesByExamId={ownerNamesByExamId}
+            defaultOwnerName={principal?.displayName || '我'}
+            myShares={myShares}
+            receivedExamShares={receivedShares}
+            receivedFolderShares={receivedFolderShares}
+            canSeeTeacherShares={canSeeTeacherShares}
+            canShareItems={canShareItems}
+            canAssignExam={canAssignExam}
+            canManagePublicFolders={canManagePublicFolders}
+            onRetry={() => { void loadItems(); void loadReceivedShares(); }}
+            onCreateExam={createResource}
+            onSelectExam={(examId, meta) => {
+              if (meta?.readOnly) {
+                setOpenedSharedExamMeta({
+                  id: examId,
+                  title: meta.title || examId,
+                  dstuPath: meta.dstuPath || `/${examId}`,
+                });
+              } else {
+                setOpenedSharedExamMeta(null);
+              }
+              selectResource(examId);
+            }}
+            onRenameExam={commitRename}
+            onDeleteExam={requestDelete}
+            onShareExam={(item) => setSharingItem(item)}
+            onShareFolder={(folder) => setSharingFolder(folder)}
+            onDirectoryChanged={() => {
+              void loadItems();
+              void loadReceivedShares();
+            }}
           />
         ) : (
           <div className="wb-resource-workspace-empty">
@@ -1398,7 +1953,7 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
           </p>
         ) : null}
       </DsAlertDialog>
-      {titlebarTarget && (compact || selectedItem) ? createPortal(
+      {titlebarTarget && (compact || hasSelectedResource) ? createPortal(
         <div className="wb-resource-workspace-titlebar-controls">
           <Tooltip>
             <TooltipTrigger asChild>
@@ -1428,7 +1983,23 @@ export const ResourceAppWorkspace: React.FC<ResourceAppWorkspaceProps> = ({
           resourceType={shareableResourceType}
           resourceId={sharingItem.id}
           resourceTitle={getDisplayName(sharingItem)}
-          resourceMeta={{ dstuPath: sharingItem.path, resourceType: type }}
+          resourceMeta={{
+            dstuPath: sharingItem.path,
+            resourceType: type,
+            updatedAt: new Date(sharingItem.updatedAt || Date.now()).toISOString(),
+          }}
+          onChanged={() => { void loadReceivedShares(); }}
+        />
+      )}
+      {isExam && sharingFolder && (
+        <ResourceShareDialog
+          open={Boolean(sharingFolder)}
+          onClose={() => setSharingFolder(null)}
+          resourceType="folder"
+          resourceId={sharingFolder.id}
+          resourceTitle={sharingFolder.name}
+          resourceMeta={{ folderScope: sharingFolder.scope }}
+          onChanged={() => { void loadReceivedShares(); }}
         />
       )}
     </div>

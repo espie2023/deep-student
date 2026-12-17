@@ -109,11 +109,11 @@ interface PresetDefinition {
   target: DesktopShortcut['target'];
 }
 
-/** 默认配置为添加默认桌面图标的工作台应用 typeId（讲义管理、题目集、资源库） */
+/** 默认配置为添加默认桌面图标的工作台应用 typeId（讲义管理、题目集、学情诊断） */
 export const DEFAULT_DESKTOP_WORKBENCH_APP_IDS: readonly string[] = [
   'handout-studio',
   'exam',
-  'files',
+  'diagnosis',
 ];
 
 /** 工作台应用 typeId → 预设索引（复用已有的精美插画图标与多语言 presetKey） */

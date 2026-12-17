@@ -381,8 +381,12 @@ export function useTilingDivider(
     const onLostCapture = (e: Event) => {
       const drag = dragRef.current;
       if (!drag) return;
-      const pid = (e as PointerEvent).pointerId;
-      if (pid != null && pid !== drag.pointerId) return;
+      const pe = e as PointerEvent;
+      if (pe.pointerId != null && pe.pointerId !== drag.pointerId) return;
+      if (typeof pe.buttons === 'number' && pe.buttons === 0) {
+        onUp(pe);
+        return;
+      }
       cancelDrag();
     };
 

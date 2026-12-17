@@ -27,7 +27,7 @@ const PRESET_LABELS = {
   },
   'resourceType.handout': {
     fallback: 'Handout Studio',
-    legacy: ['讲义管理', 'Handout Studio', 'Handouts'],
+    legacy: ['讲义管理', '讲义', '组卷及讲义', 'Handout Studio', 'Handouts'],
   },
   'resourceType.essay': {
     fallback: 'Essay Reviews',

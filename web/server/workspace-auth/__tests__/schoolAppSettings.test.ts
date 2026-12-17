@@ -39,7 +39,7 @@ describe('WorkspaceAuthStore school app settings', () => {
     expect(settings.defaultDesktopAppIds).toEqual([
       'handout-studio',
       'exam',
-      'files',
+      'diagnosis',
     ]);
     expect(settings.hiddenAppIds).toEqual([...DEFAULT_SCHOOL_HIDDEN_APP_IDS]);
     expect(settings.defaultDesktopAppIds).toEqual([...DEFAULT_SCHOOL_DESKTOP_ICON_APP_IDS]);

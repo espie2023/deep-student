@@ -27,11 +27,16 @@ import type {
   MistakeOriginType,
   MistakeSourceRecord,
   NotificationRecord,
+  QbankFolderExamEntry,
+  QbankFolderRecord,
+  QbankFolderScope,
+  QbankWorkspaceDirectoryPayload,
   QuestionStatus,
   QuestionType,
   ResourceShareRecord,
   ShareableResourceType,
   ShareCommentRecord,
+  SharedFolderContentsPayload,
   ShareLevel,
   SharePermission,
   SharedQuestionView,
@@ -103,7 +108,7 @@ function autoGradeObjective(questionType: QuestionType, expectedAnswer: string, 
 export class WorkspaceTeachingStore {
   readonly db: Database.Database;
   readonly dbPath: string;
-  private readonly authStore: WorkspaceAuthStore;
+  readonly authStore: WorkspaceAuthStore;
 
   constructor(dbPath: string, authStore: WorkspaceAuthStore) {
     this.dbPath = dbPath;
@@ -452,8 +457,22 @@ export class WorkspaceTeachingStore {
         throw new TeachingError(400, '请选择诊断所属学科');
       }
     }
+    if (input.resourceType === 'diagnosis_folder') {
+      const folder = this.db
+        .prepare('SELECT id, scope, owner_id FROM diagnosis_folders WHERE id=? AND school_id=? AND deleted_at IS NULL')
+        .get(resourceId, principal.schoolId) as { id: string; scope: string; owner_id: string } | undefined;
+      if (
+        !folder ||
+        folder.scope !== 'personal' ||
+        folder.owner_id !== principal.userId ||
+        (!hasScope(principal, 'qbank:item:manage:own') && !hasScope(principal, 'admin:org:manage'))
+      ) {
+        throw new TeachingError(403, '仅创建老师可共享学情诊断文件夹');
+      }
+    }
     const allowedTypes = new Set<ShareableResourceType>([
       'diagnosis',
+      'diagnosis_folder',
       'question',
       'exam',
       'exam_sheet',
@@ -637,7 +656,7 @@ export class WorkspaceTeachingStore {
 
     const visible = allShares.filter((s) => {
       if (s.granterId === principal.userId) return false;
-      if (s.resourceType === 'diagnosis') {
+      if (s.resourceType === 'diagnosis' || s.resourceType === 'diagnosis_folder') {
         if (!hasScope(principal, 'qbank:item:manage:own') && !hasScope(principal, 'admin:org:manage')) return false;
         if (s.shareLevel === 'user') return s.targetUserId === principal.userId;
         if (s.shareLevel === 'class') return !!s.targetClassId && myClassIds.has(s.targetClassId);
@@ -682,7 +701,16 @@ export class WorkspaceTeachingStore {
     if (mine.length > 0) return { allowed: true, share: mine[0] };
     const shared = this.listSharedResourcesForUser(principal, { resourceType });
     const matched = shared.find((s) => s.resourceId === resourceId);
-    return matched ? { allowed: true, share: matched } : { allowed: false };
+    if (matched) return { allowed: true, share: matched };
+    if (resourceType === 'exam' || resourceType === 'exam_sheet') {
+      const inherited = this.findInheritedFolderShareForExam(principal, resourceId);
+      if (inherited) return { allowed: true, share: inherited };
+    }
+    if (resourceType === 'folder') {
+      const inherited = this.findInheritedFolderShareForFolder(principal, resourceId);
+      if (inherited) return { allowed: true, share: inherited };
+    }
+    return { allowed: false };
   }
 
   listAllResourceSharesForAdmin(
@@ -834,15 +862,30 @@ export class WorkspaceTeachingStore {
     const classesById = new Map(this.authStore.listClasses(schoolId).map((c) => [c.id, c.name]));
     const subjectsById = new Map(this.authStore.listSubjects(schoolId).map((s) => [s.id, s.name]));
     const gradesById = new Map(this.authStore.listGrades(schoolId).map((g) => [g.id, g.name]));
-    return shares.map((s) => ({
-      ...s,
-      granterName: usersById.get(s.granterId) ?? s.granterId,
-      targetUserName: s.targetUserId ? (usersById.get(s.targetUserId) ?? s.targetUserId) : null,
-      targetClassName: s.targetClassId ? (classesById.get(s.targetClassId) ?? s.targetClassId) : null,
-      targetSubjectName: s.targetSubjectId ? (subjectsById.get(s.targetSubjectId) ?? s.targetSubjectId) : null,
-      targetGradeName: s.targetGradeId ? (gradesById.get(s.targetGradeId) ?? s.targetGradeId) : null,
-      category: s.shareLevel === 'school' ? 'school' : s.shareLevel === 'user' ? 'teacher' : 'class',
-    }));
+    const folderRows = this.db
+      .prepare(`SELECT id, name FROM qbank_folders WHERE school_id = ? AND deleted_at IS NULL`)
+      .all(schoolId) as Array<{ id: string; name: string }>;
+    const diagFolderRows = this.db
+      .prepare(`SELECT id, name FROM diagnosis_folders WHERE school_id = ? AND deleted_at IS NULL`)
+      .all(schoolId) as Array<{ id: string; name: string }>;
+    const foldersById = new Map([...folderRows, ...diagFolderRows].map((f) => [f.id, f.name]));
+    return shares.map((s) => {
+      const targetFolderId =
+        typeof s.resourceMeta?.targetFolderId === 'string' && s.resourceMeta.targetFolderId.trim()
+          ? s.resourceMeta.targetFolderId.trim()
+          : null;
+      return {
+        ...s,
+        granterName: usersById.get(s.granterId) ?? s.granterId,
+        targetUserName: s.targetUserId ? (usersById.get(s.targetUserId) ?? s.targetUserId) : null,
+        targetClassName: s.targetClassId ? (classesById.get(s.targetClassId) ?? s.targetClassId) : null,
+        targetSubjectName: s.targetSubjectId ? (subjectsById.get(s.targetSubjectId) ?? s.targetSubjectId) : null,
+        targetGradeName: s.targetGradeId ? (gradesById.get(s.targetGradeId) ?? s.targetGradeId) : null,
+        targetFolderId,
+        targetFolderName: targetFolderId ? (foldersById.get(targetFolderId) ?? null) : null,
+        category: s.shareLevel === 'school' ? 'school' : s.shareLevel === 'user' ? 'teacher' : 'class',
+      };
+    });
   }
 
   listSharesForQuestion(principal: AuthPrincipal, questionId: string): ResourceShareRecord[] {
@@ -2340,7 +2383,433 @@ export class WorkspaceTeachingStore {
   hasActiveShareAccessById(principal: AuthPrincipal, entityId: string): boolean {
     if (hasScope(principal, 'resource:share:manage:all')) return true;
     const shared = this.listSharedResourcesForUser(principal);
-    return shared.some((s) => s.resourceId === entityId);
+    if (shared.some((s) => s.resourceId === entityId)) return true;
+    return Boolean(this.findInheritedFolderShareForExam(principal, entityId));
+  }
+
+  // =========================================================================
+  // 7. QBANK FOLDERS, PUBLIC DIRECTORIES & DYNAMIC FOLDER SHARE INHERITANCE
+  // =========================================================================
+
+  private canManagePublicQbankFolders(principal: AuthPrincipal): boolean {
+    return hasScope(principal, 'resource:share:manage:all') || hasScope(principal, 'admin:org:manage');
+  }
+
+  private getFolderAncestorIds(schoolId: string, folderId: string): string[] {
+    const chain: string[] = [];
+    const visited = new Set<string>();
+    let currentId: string | null = folderId;
+    while (currentId && !visited.has(currentId) && chain.length < 32) {
+      visited.add(currentId);
+      const row = this.db
+        .prepare(`SELECT id, parent_id FROM qbank_folders WHERE id = ? AND school_id = ? AND deleted_at IS NULL`)
+        .get(currentId, schoolId) as { id: string; parent_id: string | null } | undefined;
+      if (!row) break;
+      chain.push(row.id);
+      currentId = row.parent_id;
+    }
+    return chain;
+  }
+
+  private findInheritedFolderShareForFolder(
+    principal: AuthPrincipal,
+    folderId: string,
+  ): EnrichedResourceShareRecord | null {
+    const ancestors = this.getFolderAncestorIds(principal.schoolId, folderId);
+    if (ancestors.length === 0) return null;
+    const ancestorSet = new Set(ancestors);
+    const sharedFolders = this.listSharedResourcesForUser(principal, { resourceType: 'folder' });
+    return sharedFolders.find((s) => ancestorSet.has(s.resourceId)) ?? null;
+  }
+
+  private findInheritedFolderShareForExam(
+    principal: AuthPrincipal,
+    examId: string,
+  ): EnrichedResourceShareRecord | null {
+    const itemRows = this.db
+      .prepare(`SELECT folder_id FROM qbank_folder_items WHERE school_id = ? AND exam_id = ? AND folder_id IS NOT NULL`)
+      .all(principal.schoolId, examId) as Array<{ folder_id: string }>;
+    if (itemRows.length === 0) return null;
+    const sharedFolders = this.listSharedResourcesForUser(principal, { resourceType: 'folder' });
+    if (sharedFolders.length === 0) return null;
+    const sharedByFolderId = new Map(sharedFolders.map((s) => [s.resourceId, s]));
+    for (const item of itemRows) {
+      const ancestors = this.getFolderAncestorIds(principal.schoolId, item.folder_id);
+      for (const ancId of ancestors) {
+        const hit = sharedByFolderId.get(ancId);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  private mapQbankFolderRows(
+    schoolId: string,
+    rows: readonly Record<string, unknown>[],
+    shareCountByFolderId?: Map<string, number>,
+  ): QbankFolderRecord[] {
+    if (rows.length === 0) return [];
+    const usersById = new Map(this.authStore.listUsers(schoolId).map((u) => [u.id, u.displayName]));
+    const subjectsById = new Map(this.authStore.listSubjects(schoolId).map((s) => [s.id, s.name]));
+    return rows.map((r) => {
+      const id = String(r.id);
+      const ownerId = String(r.owner_id);
+      const subjectId = r.subject_id ? String(r.subject_id) : null;
+      return {
+        id,
+        schoolId: String(r.school_id),
+        scope: String(r.scope) as QbankFolderScope,
+        ownerId,
+        ownerName: usersById.get(ownerId) ?? ownerId,
+        parentId: r.parent_id ? String(r.parent_id) : null,
+        subjectId,
+        subjectName: subjectId ? (subjectsById.get(subjectId) ?? subjectId) : null,
+        name: String(r.name),
+        sortOrder: Number(r.sort_order ?? 0),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+        shareCount: shareCountByFolderId?.get(id) ?? 0,
+      };
+    });
+  }
+
+  listQbankWorkspace(
+    principal: AuthPrincipal,
+    opts: { examIds?: readonly string[] } = {},
+  ): QbankWorkspaceDirectoryPayload {
+    const schoolId = principal.schoolId;
+    const personalRows = this.db
+      .prepare(
+        `SELECT * FROM qbank_folders
+         WHERE school_id = ? AND scope = 'personal' AND owner_id = ? AND deleted_at IS NULL
+         ORDER BY sort_order ASC, name ASC`,
+      )
+      .all(schoolId, principal.userId) as Record<string, unknown>[];
+
+    const schoolRows = this.db
+      .prepare(
+        `SELECT * FROM qbank_folders
+         WHERE school_id = ? AND scope = 'school' AND deleted_at IS NULL
+         ORDER BY sort_order ASC, name ASC`,
+      )
+      .all(schoolId) as Record<string, unknown>[];
+
+    const subjectRows = this.db
+      .prepare(
+        `SELECT * FROM qbank_folders
+         WHERE school_id = ? AND scope = 'subject' AND deleted_at IS NULL
+         ORDER BY sort_order ASC, name ASC`,
+      )
+      .all(schoolId) as Record<string, unknown>[];
+
+    const myExamShares = this.listMyResourceShares(principal, { resourceType: 'exam' });
+    const myFolderShares = this.listMyResourceShares(principal, { resourceType: 'folder' });
+    const myShares = [...myExamShares, ...myFolderShares];
+
+    const shareCountByFolderId = new Map<string, number>();
+    for (const s of myFolderShares) {
+      shareCountByFolderId.set(s.resourceId, (shareCountByFolderId.get(s.resourceId) ?? 0) + 1);
+    }
+
+    const itemRows = this.db
+      .prepare(`SELECT exam_id, folder_id FROM qbank_folder_items WHERE school_id = ? AND owner_id = ?`)
+      .all(schoolId, principal.userId) as Array<{ exam_id: string; folder_id: string | null }>;
+    const itemFolderMap: Record<string, string | null> = {};
+    for (const row of itemRows) {
+      itemFolderMap[row.exam_id] = row.folder_id;
+    }
+
+    const requestedExamIds = [...new Set([...(opts.examIds ?? []), ...itemRows.map((r) => r.exam_id)].filter(Boolean))];
+    const ownerMap = this.getResourceOwnerMap(schoolId, requestedExamIds);
+    const usersById = new Map(this.authStore.listUsers(schoolId).map((u) => [u.id, u.displayName]));
+    const ownerNamesByExamId: Record<string, string> = {};
+    for (const examId of requestedExamIds) {
+      const ownerId = ownerMap.get(examId);
+      ownerNamesByExamId[examId] = ownerId ? (usersById.get(ownerId) ?? principal.displayName) : principal.displayName;
+    }
+
+    const receivedExamShares = this.listSharedResourcesForUser(principal, { resourceType: 'exam' });
+    const receivedFolderShares = this.listSharedResourcesForUser(principal, { resourceType: 'folder' });
+
+    return {
+      personalFolders: this.mapQbankFolderRows(schoolId, personalRows, shareCountByFolderId),
+      publicSchoolFolders: this.mapQbankFolderRows(schoolId, schoolRows),
+      publicSubjectFolders: this.mapQbankFolderRows(schoolId, subjectRows),
+      itemFolderMap,
+      ownerNamesByExamId,
+      myShares,
+      receivedExamShares,
+      receivedFolderShares,
+      canManagePublicFolders: this.canManagePublicQbankFolders(principal),
+    };
+  }
+
+  createQbankFolder(
+    principal: AuthPrincipal,
+    input: {
+      scope?: QbankFolderScope;
+      name: string;
+      parentId?: string | null;
+      subjectId?: string | null;
+    },
+  ): QbankFolderRecord {
+    const scope: QbankFolderScope = input.scope ?? 'personal';
+    if (scope !== 'personal' && !this.canManagePublicQbankFolders(principal)) {
+      throw new TeachingError(403, '仅管理员可创建学校或同科公共目录');
+    }
+    const name = input.name.trim().slice(0, 80);
+    if (!name) {
+      throw new TeachingError(400, '文件夹名称不能为空');
+    }
+    const parentId = input.parentId?.trim() || null;
+    if (parentId) {
+      const parent = this.db
+        .prepare(`SELECT id, scope, owner_id FROM qbank_folders WHERE id = ? AND school_id = ? AND deleted_at IS NULL`)
+        .get(parentId, principal.schoolId) as { id: string; scope: string; owner_id: string } | undefined;
+      if (!parent || parent.scope !== scope || (scope === 'personal' && parent.owner_id !== principal.userId)) {
+        throw new TeachingError(404, '父级文件夹不存在或无权访问');
+      }
+    }
+    const id = makeId('qfld');
+    const now = nowIso();
+    const subjectId = scope === 'subject' ? (input.subjectId?.trim() || null) : null;
+    this.db
+      .prepare(
+        `INSERT INTO qbank_folders (
+          id, school_id, scope, owner_id, parent_id, subject_id, name, sort_order, created_at, updated_at, deleted_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL)`,
+      )
+      .run(id, principal.schoolId, scope, principal.userId, parentId, subjectId, name, now, now);
+    const row = this.db.prepare(`SELECT * FROM qbank_folders WHERE id = ?`).get(id) as Record<string, unknown>;
+    return this.mapQbankFolderRows(principal.schoolId, [row])[0]!;
+  }
+
+  updateQbankFolder(
+    principal: AuthPrincipal,
+    folderId: string,
+    patch: { name?: string; parentId?: string | null; subjectId?: string | null },
+  ): QbankFolderRecord {
+    const existing = this.db
+      .prepare(`SELECT * FROM qbank_folders WHERE id = ? AND school_id = ? AND deleted_at IS NULL`)
+      .get(folderId, principal.schoolId) as Record<string, unknown> | undefined;
+    if (!existing) {
+      throw new TeachingError(404, '文件夹不存在');
+    }
+    const scope = String(existing.scope) as QbankFolderScope;
+    if (scope === 'personal' && String(existing.owner_id) !== principal.userId) {
+      throw new TeachingError(403, '仅文件夹创建人可修改');
+    }
+    if (scope !== 'personal' && !this.canManagePublicQbankFolders(principal)) {
+      throw new TeachingError(403, '仅管理员可修改公共目录');
+    }
+    const nextName = patch.name !== undefined ? patch.name.trim().slice(0, 80) : String(existing.name);
+    if (!nextName) {
+      throw new TeachingError(400, '文件夹名称不能为空');
+    }
+    let nextParentId: string | null = existing.parent_id ? String(existing.parent_id) : null;
+    if (patch.parentId !== undefined) {
+      const candidate = patch.parentId?.trim() || null;
+      if (candidate === folderId) {
+        throw new TeachingError(400, '不能将文件夹移动到自身下');
+      }
+      if (candidate) {
+        const ancestors = this.getFolderAncestorIds(principal.schoolId, candidate);
+        if (ancestors.includes(folderId)) {
+          throw new TeachingError(400, '不能将文件夹移动到其子文件夹下');
+        }
+        const parentRow = this.db
+          .prepare(`SELECT id, scope, owner_id FROM qbank_folders WHERE id = ? AND school_id = ? AND deleted_at IS NULL`)
+          .get(candidate, principal.schoolId) as { id: string; scope: string; owner_id: string } | undefined;
+        if (!parentRow || parentRow.scope !== scope || (scope === 'personal' && parentRow.owner_id !== principal.userId)) {
+          throw new TeachingError(404, '目标父文件夹不存在');
+        }
+      }
+      nextParentId = candidate;
+    }
+    const nextSubjectId =
+      patch.subjectId !== undefined
+        ? (scope === 'subject' ? patch.subjectId?.trim() || null : null)
+        : (existing.subject_id ? String(existing.subject_id) : null);
+
+    const now = nowIso();
+    this.db
+      .prepare(`UPDATE qbank_folders SET name = ?, parent_id = ?, subject_id = ?, updated_at = ? WHERE id = ?`)
+      .run(nextName, nextParentId, nextSubjectId, now, folderId);
+
+    // Keep active share title synchronized when folder is renamed
+    if (nextName !== String(existing.name)) {
+      this.db
+        .prepare(
+          `UPDATE resource_shares SET resource_title = ?
+           WHERE school_id = ? AND resource_type = 'folder' AND resource_id = ? AND revoked_at IS NULL`,
+        )
+        .run(nextName, principal.schoolId, folderId);
+    }
+
+    const row = this.db.prepare(`SELECT * FROM qbank_folders WHERE id = ?`).get(folderId) as Record<string, unknown>;
+    return this.mapQbankFolderRows(principal.schoolId, [row])[0]!;
+  }
+
+  deleteQbankFolder(principal: AuthPrincipal, folderId: string): void {
+    const existing = this.db
+      .prepare(`SELECT * FROM qbank_folders WHERE id = ? AND school_id = ? AND deleted_at IS NULL`)
+      .get(folderId, principal.schoolId) as Record<string, unknown> | undefined;
+    if (!existing) {
+      throw new TeachingError(404, '文件夹不存在');
+    }
+    const scope = String(existing.scope) as QbankFolderScope;
+    if (scope === 'personal' && String(existing.owner_id) !== principal.userId) {
+      throw new TeachingError(403, '仅文件夹创建人可删除');
+    }
+    if (scope !== 'personal' && !this.canManagePublicQbankFolders(principal)) {
+      throw new TeachingError(403, '仅管理员可删除公共目录');
+    }
+    const parentId = existing.parent_id ? String(existing.parent_id) : null;
+    const now = nowIso();
+    this.db.transaction(() => {
+      // Safe non-destructive delete: move child folders & exams up to parent/root, never delete exams
+      this.db
+        .prepare(`UPDATE qbank_folders SET parent_id = ?, updated_at = ? WHERE school_id = ? AND parent_id = ? AND deleted_at IS NULL`)
+        .run(parentId, now, principal.schoolId, folderId);
+      this.db
+        .prepare(`UPDATE qbank_folder_items SET folder_id = ?, updated_at = ? WHERE school_id = ? AND folder_id = ?`)
+        .run(parentId, now, principal.schoolId, folderId);
+      this.db
+        .prepare(`UPDATE resource_shares SET revoked_at = ? WHERE school_id = ? AND resource_type = 'folder' AND resource_id = ? AND revoked_at IS NULL`)
+        .run(now, principal.schoolId, folderId);
+      this.db
+        .prepare(`UPDATE qbank_folders SET deleted_at = ?, updated_at = ? WHERE id = ?`)
+        .run(now, now, folderId);
+    })();
+  }
+
+  moveExamToQbankFolder(
+    principal: AuthPrincipal,
+    input: { examId: string; folderId: string | null; examTitle?: string; updatedAt?: string },
+  ): { examId: string; folderId: string | null; inheritedShares: EnrichedResourceShareRecord[] } {
+    const examId = input.examId.trim();
+    if (!examId) throw new TeachingError(400, '缺少题目集标识');
+    const folderId = input.folderId?.trim() || null;
+    if (folderId) {
+      const folder = this.db
+        .prepare(`SELECT id, scope, owner_id FROM qbank_folders WHERE id = ? AND school_id = ? AND deleted_at IS NULL`)
+        .get(folderId, principal.schoolId) as { id: string; scope: string; owner_id: string } | undefined;
+      if (!folder || folder.scope !== 'personal' || folder.owner_id !== principal.userId) {
+        throw new TeachingError(404, '目标文件夹不存在或无权操作');
+      }
+    }
+    const stamp = input.updatedAt?.trim() || nowIso();
+    const title = (input.examTitle ?? '').trim().slice(0, 200);
+    this.db
+      .prepare(
+        `INSERT INTO qbank_folder_items (school_id, owner_id, exam_id, folder_id, exam_title, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(school_id, owner_id, exam_id) DO UPDATE SET
+           folder_id = excluded.folder_id,
+           exam_title = CASE WHEN excluded.exam_title <> '' THEN excluded.exam_title ELSE qbank_folder_items.exam_title END,
+           updated_at = excluded.updated_at`,
+      )
+      .run(principal.schoolId, principal.userId, examId, folderId, title, stamp);
+
+    const inheritedShares: EnrichedResourceShareRecord[] = [];
+    if (folderId) {
+      const ancestors = new Set(this.getFolderAncestorIds(principal.schoolId, folderId));
+      const myFolderShares = this.listMyResourceShares(principal, { resourceType: 'folder' });
+      for (const s of myFolderShares) {
+        if (ancestors.has(s.resourceId)) inheritedShares.push(s);
+      }
+    }
+    return { examId, folderId, inheritedShares };
+  }
+
+  syncQbankExamDirectoryEntries(
+    principal: AuthPrincipal,
+    items: readonly { examId: string; examTitle: string; updatedAt?: string }[],
+  ): void {
+    if (items.length === 0) return;
+    const stmt = this.db.prepare(
+      `UPDATE qbank_folder_items SET exam_title = ?, updated_at = COALESCE(?, updated_at)
+       WHERE school_id = ? AND owner_id = ? AND exam_id = ?`,
+    );
+    this.db.transaction(() => {
+      for (const item of items) {
+        if (!item.examId) continue;
+        stmt.run(
+          item.examTitle.trim().slice(0, 200),
+          item.updatedAt?.trim() || null,
+          principal.schoolId,
+          principal.userId,
+          item.examId,
+        );
+      }
+    })();
+  }
+
+  listSharedFolderContents(principal: AuthPrincipal, folderId: string): SharedFolderContentsPayload {
+    const folderRow = this.db
+      .prepare(`SELECT * FROM qbank_folders WHERE id = ? AND school_id = ? AND deleted_at IS NULL`)
+      .get(folderId, principal.schoolId) as Record<string, unknown> | undefined;
+    if (!folderRow) {
+      throw new TeachingError(404, '共享文件夹不存在或已被删除');
+    }
+    const isOwner = String(folderRow.owner_id) === principal.userId;
+    const isAdmin = this.canManagePublicQbankFolders(principal);
+    const grantShare = this.findInheritedFolderShareForFolder(principal, folderId);
+    if (!isOwner && !isAdmin && !grantShare) {
+      throw new TeachingError(403, '无权访问该共享文件夹');
+    }
+
+    const folder = this.mapQbankFolderRows(principal.schoolId, [folderRow])[0]!;
+    const subRows = this.db
+      .prepare(
+        `SELECT * FROM qbank_folders
+         WHERE school_id = ? AND parent_id = ? AND deleted_at IS NULL
+         ORDER BY sort_order ASC, name ASC`,
+      )
+      .all(principal.schoolId, folderId) as Record<string, unknown>[];
+    const subfolders = this.mapQbankFolderRows(principal.schoolId, subRows);
+
+    const examRows = this.db
+      .prepare(
+        `SELECT exam_id, exam_title, folder_id, owner_id, updated_at
+         FROM qbank_folder_items
+         WHERE school_id = ? AND folder_id = ?
+         ORDER BY updated_at DESC`,
+      )
+      .all(principal.schoolId, folderId) as Array<{
+        exam_id: string;
+        exam_title: string;
+        folder_id: string | null;
+        owner_id: string;
+        updated_at: string;
+      }>;
+    const usersById = new Map(this.authStore.listUsers(principal.schoolId).map((u) => [u.id, u.displayName]));
+    const exams: QbankFolderExamEntry[] = examRows.map((r) => ({
+      examId: r.exam_id,
+      examTitle: r.exam_title || r.exam_id,
+      folderId: r.folder_id,
+      ownerId: r.owner_id,
+      ownerName: usersById.get(r.owner_id) ?? r.owner_id,
+      updatedAt: r.updated_at,
+    }));
+
+    // Build breadcrumbs stopping at the shared root folder (so private parent folders aren't exposed)
+    const stopAtId = grantShare?.resourceId ?? null;
+    const breadcrumbs: Array<{ id: string; name: string }> = [];
+    const visited = new Set<string>();
+    let cursor: string | null = folderId;
+    while (cursor && !visited.has(cursor) && breadcrumbs.length < 16) {
+      visited.add(cursor);
+      const row = this.db
+        .prepare(`SELECT id, name, parent_id FROM qbank_folders WHERE id = ? AND school_id = ? AND deleted_at IS NULL`)
+        .get(cursor, principal.schoolId) as { id: string; name: string; parent_id: string | null } | undefined;
+      if (!row) break;
+      breadcrumbs.unshift({ id: row.id, name: row.name });
+      if (stopAtId && row.id === stopAtId) break;
+      cursor = row.parent_id;
+    }
+
+    return { folder, breadcrumbs, subfolders, exams, grantShare };
   }
 
   // =========================================================================

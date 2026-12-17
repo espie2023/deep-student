@@ -1,4 +1,5 @@
-import type { PageRef } from './analysis';
+import { guessRoleFromFileName, type PageRef } from './analysis';
+export { guessRoleFromFileName };
 
 export const DEFAULT_PAGE_MAX_EDGE = 2048;
 
@@ -102,13 +103,7 @@ export async function transform(
 export async function importPages(files: FileList | File[]): Promise<PageRef[]> {
   const result: PageRef[] = [];
   for (const f of Array.from(files)) {
-    const guessedRole = /答题卡|卡/.test(f.name)
-      ? '答题卡'
-      : /答案|解析|评分/.test(f.name)
-        ? '答案与批改'
-        : /试卷|卷/.test(f.name)
-          ? '试卷'
-          : '自动识别';
+    const guessedRole = guessRoleFromFileName(f.name);
     if (/\.pdf$/i.test(f.name)) {
       const pdf = await import('pdfjs-dist');
       pdf.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;
